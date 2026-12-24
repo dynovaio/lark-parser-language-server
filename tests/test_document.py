@@ -104,6 +104,41 @@ class TestLarkDocument:
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
 
+    @patch("lark_parser_language_server.document.Lark")
+    def test_load_document_grammar_uses_fs_path(self, mock_lark):
+        """Test file:// URIs are resolved to filesystem paths for Lark."""
+        LarkDocument("file:///home/user/project/main.lark", SIMPLE_GRAMMAR)
+
+        mock_lark.assert_called_once()
+        assert mock_lark.call_args.kwargs["source_path"] == (
+            "/home/user/project/main.lark"
+        )
+
+    @patch("lark_parser_language_server.document.logger.warning")
+    @patch("lark_parser_language_server.document.Lark")
+    def test_load_document_grammar_non_file_uri_omits_source_path(
+        self, mock_lark, mock_warning
+    ):
+        """Test non-file URIs omit source_path and log a warning."""
+        LarkDocument("untitled:Untitled-1", SIMPLE_GRAMMAR)
+
+        mock_lark.assert_called_once()
+        assert "source_path" not in mock_lark.call_args.kwargs
+        mock_warning.assert_called_once()
+
+    def test_load_document_grammar_relative_import(self, tmp_path):
+        """Test relative grammar %import resolves from a file:// URI."""
+        sub_grammar = tmp_path / "sub.lark"
+        sub_grammar.write_text('ITEM: "hello"\n', encoding="utf-8")
+
+        main_grammar = tmp_path / "main.lark"
+        main_source = "%import .sub.ITEM\nstart: ITEM\n"
+        main_grammar.write_text(main_source, encoding="utf-8")
+
+        doc = LarkDocument(main_grammar.as_uri(), main_source)
+
+        assert doc.get_diagnostics() == []
+
     def test_on_parse_error_handler(self):
         """Test parse error handler."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
