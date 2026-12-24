@@ -28,7 +28,9 @@ keywords
 * **Find References**: Locate all usages of symbols
 * **Document Symbols**: Outline view with rules and terminals
 * **Semantic Analysis**: Advanced grammar validation
-* **Formatting**: Automatic code formatting for Lark grammar files
+* **Formatting**: Full-document and range formatting powered by
+`lark-parser-formatter` (supports `.lark-formatter.toml` and
+`[tool.lark.format]` in `pyproject.toml`)
 
 ## Requirements
 
