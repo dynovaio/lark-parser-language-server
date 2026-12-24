@@ -1,0 +1,17 @@
+version: 1
+extends:
+  - ./_site/site.yml
+project:
+  title: Lark Parser Language Server
+  description: Documentation for Lark Parser Language Server.
+  thumbnail: ./_static/images/thumbnail.png
+  exclude:
+    - _build
+    - "*.db"
+    - ".*"
+    - "**.ipynb_checkpoints"
+  toc:
+    - file: README.md
+    - file: CONTRIBUTING.md
+    - file: CODE_OF_CONDUCT.md
+    - file: CHANGELOG.md

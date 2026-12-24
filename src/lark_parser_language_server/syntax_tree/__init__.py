@@ -1,6 +1,6 @@
 import logging
-from functools import partial
-from typing import Optional, cast
+from functools import cache, partial
+from typing import Any
 
 from lark import Transformer, Tree, ast_utils, v_args
 
@@ -23,6 +23,10 @@ class AstBuilder(Transformer):
         )
 
     def template_params(self, tree):
+        items = tree.children
+        return items if items else None
+
+    def token_params(self, tree):
         items = tree.children
         return items if items else None
 
@@ -73,19 +77,13 @@ class AstBuilder(Transformer):
         return self.transform(tree=tree)
 
 
-def _get_ast_builder() -> AstBuilder:  # type: ignore
-    if not getattr(_get_ast_builder, "cache", None):
-        builder = ast_utils.create_transformer(
-            ast_nodes_module,
-            AstBuilder(),
-            decorator_factory=partial(v_args, tree=True),
-        )
-
-        setattr(_get_ast_builder, "cache", cast(AstBuilder, builder))  # type: ignore
-
-    return getattr(_get_ast_builder, "cache")
+@cache
+def _get_ast_builder() -> Any:
+    return ast_utils.create_transformer(
+        ast_nodes_module,
+        AstBuilder(),
+        decorator_factory=partial(v_args, tree=True),
+    )
 
 
-_get_ast_builder.cache: Optional[AstBuilder] = None  # type: ignore
-
-AST_BUILDER: AstBuilder = _get_ast_builder()  # type: ignore
+AST_BUILDER: Any = _get_ast_builder()

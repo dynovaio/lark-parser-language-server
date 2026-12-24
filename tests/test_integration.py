@@ -1,9 +1,8 @@
 """Integration tests for LarkLanguageServer."""
 
-from tests.fixtures import INVALID_GRAMMAR, SIMPLE_GRAMMAR, VALID_GRAMMAR
-
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import LarkLanguageServer
+from tests.fixtures import INVALID_GRAMMAR, SIMPLE_GRAMMAR, VALID_GRAMMAR
 
 
 class TestLarkLanguageServerIntegration:
@@ -277,4 +276,5 @@ class TestLarkLanguageServerIntegration:
         # Verify results
         assert len(completions) > 0
         assert len(symbols) > 0
-        assert isinstance(refs_number, list)
+        assert len(refs_number) == 1
+        assert doc.get_diagnostics() == []

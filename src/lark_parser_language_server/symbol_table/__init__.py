@@ -1,5 +1,4 @@
 import logging
-from typing import Optional, cast
 
 from lark_parser_language_server.symbol_table.flags import Kind
 from lark_parser_language_server.symbol_table.symbol import Definition, Reference
@@ -12,7 +11,7 @@ from lark_parser_language_server.symbol_table.validators import (
     validate_single_definition,
     validate_undefined_reference,
 )
-from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule
+from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule, Term
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +20,8 @@ class SymbolTable:
     definitions: dict[str, list[Definition]]
     references: dict[str, list[Reference]]
 
-    definition_errors: list[tuple[Exception, Optional[Definition]]]
-    reference_errors: list[tuple[Exception, Optional[Reference], Optional[Definition]]]
+    definition_errors: list[tuple[Exception, Definition | None]]
+    reference_errors: list[tuple[Exception, Reference | None, Definition | None]]
 
     _all_references: list[Reference]
     _all_definitions: list[Definition]
@@ -37,7 +36,7 @@ class SymbolTable:
         self._all_references = []
         self._all_definitions = []
 
-    def __getitem__(self, name: str) -> Optional[list[Definition]]:
+    def __getitem__(self, name: str) -> list[Definition] | None:
         return self.definitions.get(name)
 
     def __contains__(self, name: str) -> bool:
@@ -52,7 +51,7 @@ class SymbolTable:
     def _register_definition_error(
         self,
         error: Exception,
-        definition: Optional[Definition] = None,
+        definition: Definition | None = None,
     ) -> None:
         self.definition_errors.append((error, definition))
 
@@ -65,8 +64,8 @@ class SymbolTable:
     def _register_reference_error(
         self,
         error: Exception,
-        reference: Optional[Reference] = None,
-        definition: Optional[Definition] = None,
+        reference: Reference | None = None,
+        definition: Definition | None = None,
     ) -> None:
         self.reference_errors.append((error, reference, definition))
 
@@ -89,10 +88,13 @@ class SymbolTable:
     def get_all_definitions(self) -> list[Definition]:
         if not self._all_definitions:
             template_parameters: list[Definition] = [
-                cast(Definition, parameter)
-                for rule in self.get_rule_definitions()
-                for parameter in getattr(rule, "children", {}).items()
-                if rule.children
+                parameter
+                for parent in (
+                    *self.get_rule_definitions(),
+                    *self.get_terminal_definitions(),
+                )
+                for child_defs in (getattr(parent, "children", None) or {}).values()
+                for parameter in child_defs
             ]
 
             self._all_definitions = [
@@ -106,7 +108,7 @@ class SymbolTable:
 
         return self._all_definitions
 
-    def get_definition(self, name: str) -> Optional[Definition]:
+    def get_definition(self, name: str) -> Definition | None:
         definitions = self.definitions.get(name)
 
         if definitions:
@@ -118,7 +120,7 @@ class SymbolTable:
             ast_node = getattr(reference, "ast_node", None)
             definitions = []
 
-            if isinstance(ast_node, Rule):
+            if isinstance(ast_node, (Rule, Term)):
                 parent_name = str(ast_node.name)
                 definitions = self.definitions.get(parent_name) or []
 
@@ -142,9 +144,20 @@ class SymbolTable:
 
         return self._all_references
 
-    def collect_definitions(self, ast: Ast) -> None:
+    def collect_definitions(self, ast: Ast, lines: list[str] | None = None) -> None:
         for statement in ast.statements:
             for definition in definitions_from_ast_node(statement):
+                if lines is not None and definition.source_text is None:
+                    target_range = (
+                        definition.container.range
+                        if definition.container is not None
+                        else definition.range
+                    )
+                    definition.source_text = target_range.extract_text(lines) or None
+                    for child_defs in (definition.children or {}).values():
+                        for child in child_defs:
+                            if child.source_text is None:
+                                child.source_text = definition.source_text
                 self._register_definition(definition)
 
     def validate_definitions(self):
@@ -157,9 +170,11 @@ class SymbolTable:
 
         child_definitions = [
             child_definition
-            for rule in self.get_rule_definitions()
-            for child_definition in getattr(rule, "children", {}).items()
-            if rule.children
+            for parent in (
+                *self.get_rule_definitions(),
+                *self.get_terminal_definitions(),
+            )
+            for child_definition in (getattr(parent, "children", None) or {}).items()
         ]
 
         for name, definitions in child_definitions:

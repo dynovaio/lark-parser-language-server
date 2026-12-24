@@ -283,6 +283,17 @@ class TestExpr:
         assert "atom=" in repr_str
         assert "operators=" in repr_str
 
+    def test_expr_normalizes_alias_in_parenthesized_list(self):
+        """Test Expr converts Alias items to Expansion inside parenthesized lists (B5)."""
+        inner_expansion = Expansion(Tree("expansion", []))
+        alias_token = Token("RULE", "my_alias")
+        alias_node = Alias(Tree("alias", [inner_expansion, alias_token]))
+
+        expr = Expr(Tree("expr", [[alias_node]]))
+        assert isinstance(expr.atom, list)
+        assert expr.atom == [inner_expansion]
+        assert inner_expansion.alias is alias_token
+
 
 class TestTerm:
     """Test Term class."""
@@ -347,6 +358,16 @@ class TestTerm:
         assert "modifiers=" in repr_str
         assert "priority=" in repr_str
         assert "expansions=" in repr_str
+
+    def test_term_creation_with_parameters_and_priority(self):
+        """Test Term creation with 4-child tree [name, parameters, priority, expansions]."""
+        name_token = Token("TERMINAL", "PAIR")
+        param_a = Token("TERMINAL", "A")
+        tree = Tree("term", [name_token, [param_a], 3, []])
+
+        term = Term(tree)
+        assert term.parameters == [param_a]
+        assert term.priority == 3
 
 
 class TestRule:
@@ -443,6 +464,16 @@ class TestRule:
         assert "parameters=" in repr_str
         assert "priority=" in repr_str
         assert "expansions=" in repr_str
+
+    def test_term_creation_with_parameters_and_priority(self):
+        """Test Term creation with 4-child tree [name, parameters, priority, expansions]."""
+        name_token = Token("TERMINAL", "PAIR")
+        param_a = Token("TERMINAL", "A")
+        tree = Tree("term", [name_token, [param_a], 3, []])
+
+        term = Term(tree)
+        assert term.parameters == [param_a]
+        assert term.priority == 3
 
 
 class TestDeclare:

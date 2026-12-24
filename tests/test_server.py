@@ -12,6 +12,7 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_DOCUMENT_SYMBOL,
     TEXT_DOCUMENT_FORMATTING,
     TEXT_DOCUMENT_HOVER,
+    TEXT_DOCUMENT_RANGE_FORMATTING,
     TEXT_DOCUMENT_REFERENCES,
     CompletionItem,
     CompletionItemKind,
@@ -21,6 +22,7 @@ from lsprotocol.types import (
     DidCloseTextDocumentParams,
     DidOpenTextDocumentParams,
     DocumentFormattingParams,
+    DocumentRangeFormattingParams,
     DocumentSymbol,
     DocumentSymbolParams,
     FormattingOptions,
@@ -39,12 +41,11 @@ from lsprotocol.types import (
     TextEdit,
     VersionedTextDocumentIdentifier,
 )
-from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
 
-from lark_parser_language_server import __version__
+from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import LarkLanguageServer
-from lark_parser_language_server.version import VERSION
+from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
 
 
 class TestLarkLanguageServer:
@@ -88,6 +89,7 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_REFERENCES,
             TEXT_DOCUMENT_DOCUMENT_SYMBOL,
             TEXT_DOCUMENT_FORMATTING,
+            TEXT_DOCUMENT_RANGE_FORMATTING,
         }
 
         assert set(features_map.keys()) == expected_features
@@ -105,10 +107,10 @@ class TestLarkLanguageServer:
         _ = LarkLanguageServer()
 
         # Should have called feature() for each feature
-        assert mock_feature.call_count == 9  # Number of features
+        assert mock_feature.call_count == 10  # Number of features
 
         # Should have called the decorator for each handler
-        assert mock_decorator.call_count == 9
+        assert mock_decorator.call_count == 10
 
     @patch.object(LarkLanguageServer, "publish_diagnostics")
     def test_publish_diagnostics_with_document(self, mock_publish):
@@ -629,7 +631,6 @@ class TestLarkLanguageServer:
         server = LarkLanguageServer()
         handler = server.document_formatting_handler()
 
-        # Add mock document
         uri = "file:///test.lark"
         mock_document = Mock()
         mock_text_edit = TextEdit(
@@ -638,7 +639,7 @@ class TestLarkLanguageServer:
             ),
             new_text="formatted content",
         )
-        mock_document.format.return_value = mock_text_edit
+        mock_document.format.return_value = [mock_text_edit]
         server.documents[uri] = mock_document
 
         formatting_options = FormattingOptions(tab_size=4, insert_spaces=True)
@@ -665,12 +666,35 @@ class TestLarkLanguageServer:
 
         result = handler(params)
 
-        # Should return empty edit
-        assert len(result) == 1
-        text_edit = result[0]
-        assert text_edit.range.start == Position(line=0, character=0)
-        assert text_edit.range.end == Position(line=0, character=0)
-        assert text_edit.new_text == ""
+        assert result == []
+
+    def test_document_range_formatting_handler(self):
+        """Test document range formatting handler."""
+        server = LarkLanguageServer()
+        handler = server.document_range_formatting_handler()
+
+        uri = "file:///test.lark"
+        mock_document = Mock()
+        mock_range = Range(
+            start=Position(line=1, character=0), end=Position(line=2, character=5)
+        )
+        mock_text_edit = TextEdit(range=mock_range, new_text="formatted range")
+        mock_document.format_range.return_value = [mock_text_edit]
+        server.documents[uri] = mock_document
+
+        formatting_options = FormattingOptions(tab_size=4, insert_spaces=True)
+        params = DocumentRangeFormattingParams(
+            text_document=TextDocumentIdentifier(uri=uri),
+            range=mock_range,
+            options=formatting_options,
+        )
+
+        result = handler(params)
+
+        assert result == [mock_text_edit]
+        mock_document.format_range.assert_called_once_with(
+            range_=mock_range, options=formatting_options
+        )
 
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""
@@ -941,9 +965,9 @@ class TestLarkLanguageServer:
     def test_server_name_and_version(self):
         """Test server name and version properties."""
         assert self.server.name == "lark-parser-language-server"
-        assert self.server.version == ".".join(VERSION)
+        assert self.server.version == ".".join(str(v) for v in VERSION)
 
-        # Test that version matches what's in version.py
+        # Test that version matches __version__
         assert self.server.version == __version__
 
     def test_definition_handler_no_symbol_info(self):

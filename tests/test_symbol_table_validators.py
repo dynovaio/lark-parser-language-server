@@ -10,6 +10,7 @@ from lark_parser_language_server.symbol_table.errors import (
     MultipleDefinitionsError,
     ShadowedDefinitionError,
 )
+from lark_parser_language_server.symbol_table.flags import Directives
 from lark_parser_language_server.symbol_table.symbol import (
     Definition,
     Position,
@@ -22,7 +23,7 @@ from lark_parser_language_server.symbol_table.validators import (
     validate_single_definition,
     validate_undefined_reference,
 )
-from lark_parser_language_server.syntax_tree.nodes import Import, Rule
+from lark_parser_language_server.syntax_tree.nodes import Import, Rule, Term
 
 
 def create_mock_definition(name="test_def", line=1, column=1):
@@ -116,6 +117,26 @@ class TestValidateSingleDefinition:
         assert isinstance(second_call_args[0], MultipleDefinitionsError)
         assert second_call_args[1] is def3
 
+    def test_validate_single_definition_allows_override_and_extend(self):
+        """Test %override and %extend definitions do not raise MultipleDefinitionsError."""
+        primary = create_mock_definition("expr", line=1, column=1)
+        primary.directives = Directives(0)
+
+        extended = create_mock_definition("expr", line=2, column=1)
+        extended.directives = Directives.EXTENDED
+
+        overridden = create_mock_definition("expr", line=3, column=1)
+        overridden.directives = Directives.OVERRIDED
+
+        error_handler = Mock()
+        validate_single_definition(
+            "expr",
+            [primary, extended, overridden],
+            error_handler=error_handler,
+        )
+
+        error_handler.assert_not_called()
+
 
 class TestValidateShadowedDefinition:
     """Test cases for validate_shadowed_definition function."""
@@ -157,33 +178,50 @@ class TestValidateShadowedDefinition:
 class TestReferenceIsInLocalScope:
     """Test cases for _reference_is_in_local_scope function."""
 
-    def test_reference_is_in_local_scope_rule_in_range(self):
-        """Test reference in local scope when it's in a rule's range."""
+    def test_reference_is_in_local_scope_rule_in_range_and_children(self):
+        """Test reference is in local scope only when BOTH in range AND in children."""
         rule_ast = Mock(spec=Rule)
         rule_ast.name = Mock()
         rule_ast.name.__str__ = Mock(return_value="test_rule")
 
         reference = create_mock_reference("param", ast_node=rule_ast)
 
-        # Create definition with range that contains the reference
         definition = create_mock_definition("test_rule")
         definition.range = Mock()
         definition.range.__contains__ = Mock(return_value=True)
+        definition.children = {"param": []}
 
         definitions = {"test_rule": [definition]}
 
         result = _reference_is_in_local_scope("param", reference, definitions)
         assert result is True
 
-    def test_reference_is_in_local_scope_rule_in_children(self):
-        """Test reference in local scope when it's in a rule's children."""
+    def test_reference_is_in_local_scope_rule_in_range_only_is_false(self):
+        """Test undefined symbol inside a rule body is NOT treated as local scope (B2)."""
+        rule_ast = Mock(spec=Rule)
+        rule_ast.name = Mock()
+        rule_ast.name.__str__ = Mock(return_value="test_rule")
+
+        reference = create_mock_reference("undefined_rule", ast_node=rule_ast)
+
+        definition = create_mock_definition("test_rule")
+        definition.range = Mock()
+        definition.range.__contains__ = Mock(return_value=True)
+        definition.children = {}
+
+        definitions = {"test_rule": [definition]}
+
+        result = _reference_is_in_local_scope("undefined_rule", reference, definitions)
+        assert result is False
+
+    def test_reference_is_in_local_scope_rule_in_children_outside_range_is_false(self):
+        """Test reference outside rule range is not in local scope."""
         rule_ast = Mock(spec=Rule)
         rule_ast.name = Mock()
         rule_ast.name.__str__ = Mock(return_value="test_rule")
 
         reference = create_mock_reference("param", ast_node=rule_ast)
 
-        # Create definition with children that contains the reference
         definition = create_mock_definition("test_rule")
         definition.range = Mock()
         definition.range.__contains__ = Mock(return_value=False)
@@ -192,44 +230,60 @@ class TestReferenceIsInLocalScope:
         definitions = {"test_rule": [definition]}
 
         result = _reference_is_in_local_scope("param", reference, definitions)
-        assert result is True
+        assert result is False
 
-    def test_reference_is_in_local_scope_import_in_range(self):
-        """Test reference in local scope when it's in an import's range."""
+    def test_reference_is_in_local_scope_term_in_range_and_children(self):
+        """Test parameterized terminal local scope check."""
+        term_ast = Mock(spec=Term)
+        term_ast.name = Mock()
+        term_ast.name.__str__ = Mock(return_value="PAIR")
+
+        reference = create_mock_reference("A", ast_node=term_ast)
+
+        definition = create_mock_definition("PAIR")
+        definition.range = Mock()
+        definition.range.__contains__ = Mock(return_value=True)
+        definition.children = {"A": []}
+
+        definitions = {"PAIR": [definition]}
+
+        assert _reference_is_in_local_scope("A", reference, definitions) is True
+
+    def test_reference_is_in_local_scope_import_in_range_and_children(self):
+        """Test reference in local scope when in import range AND children."""
         import_ast = Mock(spec=Import)
         import_ast.alias = Mock()
         import_ast.alias.__str__ = Mock(return_value="import_alias")
 
         reference = create_mock_reference("imported_symbol", ast_node=import_ast)
 
-        # Create definition with range that contains the reference
         definition = create_mock_definition("import_alias")
         definition.range = Mock()
         definition.range.__contains__ = Mock(return_value=True)
-
-        definitions = {"import_alias": [definition]}
-
-        result = _reference_is_in_local_scope("imported_symbol", reference, definitions)
-        assert result is True
-
-    def test_reference_is_in_local_scope_import_in_children(self):
-        """Test reference in local scope when it's in an import's children."""
-        import_ast = Mock(spec=Import)
-        import_ast.alias = Mock()
-        import_ast.alias.__str__ = Mock(return_value="import_alias")
-
-        reference = create_mock_reference("imported_symbol", ast_node=import_ast)
-
-        # Create definition with children that contains the reference
-        definition = create_mock_definition("import_alias")
-        definition.range = Mock()
-        definition.range.__contains__ = Mock(return_value=False)
         definition.children = {"imported_symbol": []}
 
         definitions = {"import_alias": [definition]}
 
         result = _reference_is_in_local_scope("imported_symbol", reference, definitions)
         assert result is True
+
+    def test_reference_is_in_local_scope_import_in_range_only_is_false(self):
+        """Test import local scope requires symbol to be in children."""
+        import_ast = Mock(spec=Import)
+        import_ast.alias = Mock()
+        import_ast.alias.__str__ = Mock(return_value="import_alias")
+
+        reference = create_mock_reference("other_symbol", ast_node=import_ast)
+
+        definition = create_mock_definition("import_alias")
+        definition.range = Mock()
+        definition.range.__contains__ = Mock(return_value=True)
+        definition.children = {}
+
+        definitions = {"import_alias": [definition]}
+
+        result = _reference_is_in_local_scope("other_symbol", reference, definitions)
+        assert result is False
 
     def test_reference_is_in_local_scope_import_no_alias(self):
         """Test reference in local scope when import has no alias."""
@@ -332,10 +386,10 @@ class TestValidateUndefinedReference:
         reference = create_mock_reference("local_param", ast_node=rule_ast)
         references = [reference]
 
-        # Create rule definition with children containing the reference
+        # Create rule definition with range AND children containing the reference
         rule_def = create_mock_definition("test_rule")
         rule_def.range = Mock()
-        rule_def.range.__contains__ = Mock(return_value=False)
+        rule_def.range.__contains__ = Mock(return_value=True)
         rule_def.children = {"local_param": []}
 
         definitions = {"test_rule": [rule_def]}  # No global definition for local_param
@@ -380,10 +434,10 @@ class TestValidateUndefinedReference:
         )  # No ast_node
         references = [local_ref, global_ref]
 
-        # Create rule definition with children containing the local reference
+        # Create rule definition with range AND children containing the local reference
         rule_def = create_mock_definition("test_rule")
         rule_def.range = Mock()
-        rule_def.range.__contains__ = Mock(return_value=False)
+        rule_def.range.__contains__ = Mock(return_value=True)
         rule_def.children = {"undefined_symbol": []}
 
         definitions = {"test_rule": [rule_def]}  # No global definition

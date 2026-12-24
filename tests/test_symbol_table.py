@@ -2,23 +2,20 @@
 
 from unittest.mock import Mock, patch
 
-import pytest
-
 from lark_parser_language_server.symbol_table import SymbolTable
 from lark_parser_language_server.symbol_table.errors import (
     DefinitionNotFoundError,
     DefinitionNotFoundForReferenceError,
     MultipleDefinitionsError,
-    ShadowedDefinitionError,
 )
-from lark_parser_language_server.symbol_table.flags import Kind, Modifiers
+from lark_parser_language_server.symbol_table.flags import Kind
 from lark_parser_language_server.symbol_table.symbol import (
     Definition,
     Position,
     Range,
     Reference,
 )
-from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule, Term
+from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule
 
 
 def create_mock_definition(name="test_def", kind=Kind.RULE, line=1, column=1):
@@ -254,9 +251,11 @@ class TestSymbolTable:
 
         all_definitions = symbol_table.get_all_definitions()
 
-        # Should include both the rule and its parameter
-        assert len(all_definitions) >= 1
+        # Should include both the rule and its flattened parameter Definition
+        assert len(all_definitions) == 2
         assert rule_def in all_definitions
+        assert param_def in all_definitions
+        assert all(isinstance(item, Definition) for item in all_definitions)
 
     def test_get_all_definitions_cached(self):
         """Test get_all_definitions method caching behavior."""

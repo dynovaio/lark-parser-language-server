@@ -1,29 +1,25 @@
 """Tests for lark_parser_language_server.document module."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-import pytest
-from lark.exceptions import LarkError, ParseError, UnexpectedEOF
+from lark.exceptions import LarkError, ParseError
 from lsprotocol.types import (
-    CompletionItemKind,
     DiagnosticSeverity,
     FormattingOptions,
     Position,
     Range,
-    SymbolKind,
 )
+
+from lark_parser_language_server.document import LarkDocument
 from tests.fixtures import (
     COMMENTED_GRAMMAR,
     EMPTY_GRAMMAR,
     IMPORT_GRAMMAR,
-    INVALID_GRAMMAR,
     MIXED_GRAMMAR,
     SIMPLE_GRAMMAR,
     UNDEFINED_REFERENCES_GRAMMAR,
     VALID_GRAMMAR,
 )
-
-from lark_parser_language_server.document import LarkDocument
 
 
 class TestLarkDocument:
@@ -103,6 +99,41 @@ class TestLarkDocument:
 
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
+
+    @patch("lark_parser_language_server.document.Lark")
+    def test_load_document_grammar_uses_fs_path(self, mock_lark):
+        """Test file:// URIs are resolved to filesystem paths for Lark."""
+        LarkDocument("file:///home/user/project/main.lark", SIMPLE_GRAMMAR)
+
+        mock_lark.assert_called_once()
+        assert mock_lark.call_args.kwargs["source_path"] == (
+            "/home/user/project/main.lark"
+        )
+
+    @patch("lark_parser_language_server.document.logger.warning")
+    @patch("lark_parser_language_server.document.Lark")
+    def test_load_document_grammar_non_file_uri_omits_source_path(
+        self, mock_lark, mock_warning
+    ):
+        """Test non-file URIs omit source_path and log a warning."""
+        LarkDocument("untitled:Untitled-1", SIMPLE_GRAMMAR)
+
+        mock_lark.assert_called_once()
+        assert "source_path" not in mock_lark.call_args.kwargs
+        mock_warning.assert_called_once()
+
+    def test_load_document_grammar_relative_import(self, tmp_path):
+        """Test relative grammar %import resolves from a file:// URI."""
+        sub_grammar = tmp_path / "sub.lark"
+        sub_grammar.write_text('ITEM: "hello"\n', encoding="utf-8")
+
+        main_grammar = tmp_path / "main.lark"
+        main_source = "%import .sub.ITEM\nstart: ITEM\n"
+        main_grammar.write_text(main_source, encoding="utf-8")
+
+        doc = LarkDocument(main_grammar.as_uri(), main_source)
+
+        assert doc.get_diagnostics() == []
 
     def test_on_parse_error_handler(self):
         """Test parse error handler."""
@@ -290,8 +321,8 @@ class TestLarkDocument:
         hover = doc.get_hover_info(1000, 1000)
         assert hover is None
 
-    def test_format_with_ast(self):
-        """Test formatting with valid AST."""
+    def test_format_with_valid_grammar(self):
+        """Test formatting with valid grammar returns list[TextEdit]."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
         options = FormattingOptions(
@@ -299,41 +330,36 @@ class TestLarkDocument:
         )
         result = doc.format(options)
 
-        assert hasattr(result, "new_text")
-        assert hasattr(result, "range")
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
+        assert len(result) == 1
+        assert isinstance(result[0].new_text, str)
 
-    def test_format_without_ast(self):
-        """Test formatting without AST."""
-        doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
-        doc._ast = None  # Force no AST
+    def test_format_invalid_grammar_returns_empty_list(self):
+        """Test formatting returns [] when source cannot be parsed."""
+        doc = LarkDocument("file:///test.lark", "start: @@@\n")
 
         options = FormattingOptions(
             tab_size=2, insert_spaces=False, insert_final_newline=False
         )
         result = doc.format(options)
 
-        # Should return original source
-        assert result.new_text == doc.source
-        assert hasattr(result, "range")
+        assert result == []
 
     def test_format_options_variations(self):
         """Test formatting with different options."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
-        # Test with tabs
         options = FormattingOptions(
             tab_size=4, insert_spaces=False, insert_final_newline=True
         )
         result = doc.format(options)
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
 
-        # Test without final newline
         options = FormattingOptions(
             tab_size=2, insert_spaces=True, insert_final_newline=False
         )
         result = doc.format(options)
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
 
 
 class TestLarkDocumentErrorHandling:
@@ -552,19 +578,139 @@ class TestLarkDocumentIntegration:
         """Test that formatting preserves document functionality."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
-        # Format the document
         options = FormattingOptions(
             tab_size=4, insert_spaces=True, insert_final_newline=True
         )
-        formatted = doc.format(options)
+        edits = doc.format(options)
+        assert len(edits) == 1
 
-        # Create new document with formatted content
-        new_doc = LarkDocument("file:///test_formatted.lark", formatted.new_text)
+        new_doc = LarkDocument("file:///test_formatted.lark", edits[0].new_text)
 
-        # Should still be functional
         assert new_doc._parsed_tree is not None
         new_diagnostics = new_doc.get_diagnostics()
         new_symbols = new_doc.get_document_symbols()
 
         assert isinstance(new_diagnostics, list)
         assert isinstance(new_symbols, list)
+
+
+class TestPhase2SemanticFixes:
+    """Regression tests for Phase 2 semantic, diagnostic, and grammar fixes (B1-B6)."""
+
+    def test_b1_and_b5_get_references_includes_parenthesized_and_excludes_lhs(self):
+        """Test Find References returns RHS usages (including (...)) without LHS or aliases."""
+        source = (
+            'start: (foo | bar) -> root\nfoo: "a" | (foo "b") -> branch\nbar: "c"\n'
+        )
+        doc = LarkDocument("file:///refs.lark", source)
+
+        foo_refs = doc.get_references("foo")
+        assert len(foo_refs) == 2
+        assert foo_refs[0].range.start == Position(line=0, character=8)
+        assert foo_refs[1].range.start == Position(line=1, character=12)
+        assert doc.get_references("root") == []
+
+    def test_b2_undefined_references_detected_inside_rules(self):
+        """Test undefined rules and terminals inside rules emit 0-based diagnostics."""
+        doc = LarkDocument("file:///undef.lark", UNDEFINED_REFERENCES_GRAMMAR)
+        messages = [d.message for d in doc.get_diagnostics()]
+
+        assert any(
+            "No definition found for rule 'undefined_rule'" in m for m in messages
+        )
+        assert any(
+            "No definition found for terminal 'UNDEFINED_TERMINAL'" in m
+            for m in messages
+        )
+
+    def test_b2_template_parameters_are_valid_in_local_scope_only(self):
+        """Test template parameter is valid inside its rule and flagged outside."""
+        source = 'pair{x}: x "," x\nstart: pair{ITEM} | x\nITEM: "a"\n'
+        doc = LarkDocument("file:///tpl.lark", source)
+        diagnostics = doc.get_diagnostics()
+
+        assert len(diagnostics) == 1
+        assert "No definition found for rule 'x'" in diagnostics[0].message
+        assert diagnostics[0].range.start == Position(line=1, character=20)
+
+    def test_b3_syntax_error_coordinates_are_zero_based(self):
+        """Test 1-based Lark UnexpectedInput coordinates are normalized to 0-based LSP."""
+        source = 'start: "ok"\nbad: @@@\n'
+        doc = LarkDocument("file:///syntax.lark", source)
+        diagnostics = doc.get_diagnostics()
+
+        assert len(diagnostics) >= 1
+        assert diagnostics[0].range.start == Position(line=1, character=5)
+
+    def test_b4_duplicate_tree_aliases_do_not_error_or_pollute_document_symbols(self):
+        """Test repeated -> alias labels across rules/alternatives are valid and non-symbols."""
+        source = 'start: expr\nexpr: "1" -> lit\n    | "2" -> lit\nother: "3" -> lit\n'
+        doc = LarkDocument("file:///aliases.lark", source)
+
+        assert doc.get_diagnostics() == []
+        symbol_names = [s.name for s in doc.get_document_symbols()]
+        assert "lit" not in symbol_names
+
+    def test_b6_startless_subgrammar_and_non_lalr_grammar_have_no_false_errors(self):
+        """Test valid imported sub-grammars without start and Earley grammars have 0 errors."""
+        sub_doc = LarkDocument("file:///sub.lark", 'ITEM: "hello"\nhelper: ITEM\n')
+        assert sub_doc.get_diagnostics() == []
+
+        earley_only = 'start: a "x" | b "x"\na: "y"\nb: "y"\n'
+        earley_doc = LarkDocument("file:///earley.lark", earley_only)
+        assert earley_doc.get_diagnostics() == []
+
+    def test_override_extend_multiline_regex_and_crlf_backslash(self):
+        """Test %extend/%override, multiline /.../x regexes, and CRLF continuations."""
+        source = (
+            "start: expr \\\r\n"
+            "    NUM\r\n"
+            'expr: "a"\r\n'
+            '%extend expr: "b"\r\n'
+            "NUM: /\r\n"
+            "  [0-9]+\r\n"
+            "/x\r\n"
+        )
+        doc = LarkDocument("file:///modern.lark", source)
+
+        assert doc.get_diagnostics() == []
+        completion_labels = [c.label for c in doc.get_completions(0, 0)]
+        assert completion_labels.count("expr") == 1
+        assert "%import" in completion_labels
+
+    def test_symbol_lookup_ignores_comments_strings_regexes_and_directives(self):
+        """Test get_symbol_at_position returns None on comments, literals, and %directives."""
+        source = '// start comment\nstart: "start" /start/\n%ignore WS\nWS: /[ ]+/\n'
+        doc = LarkDocument("file:///lexical.lark", source)
+
+        assert doc.get_symbol_at_position(0, 4) is None  # inside // comment
+        assert doc.get_symbol_at_position(1, 9) is None  # inside "start"
+        assert doc.get_symbol_at_position(1, 17) is None  # inside /start/
+        assert doc.get_symbol_at_position(2, 3) is None  # on %ignore
+        assert doc.get_symbol_at_position(1, 2) == ("start", 0, 5)
+
+        # Fallback line scanner when _parsed_tree is unavailable (broken buffer)
+        broken = LarkDocument(
+            "file:///broken.lark",
+            '# hash comment\nstart: "esc\\"str" // trailing\n%im\n',
+        )
+        assert broken._parsed_tree is None
+        assert broken.get_symbol_at_position(0, 3) is None  # inside # comment
+        assert broken.get_symbol_at_position(1, 9) is None  # inside escaped string
+        assert broken.get_symbol_at_position(1, 22) is None  # inside // comment
+        assert broken.get_symbol_at_position(1, 2) == ("start", 0, 5)
+
+    def test_hover_on_template_parameter_and_percent_completion(self):
+        """Test hover resolves local template parameter and completion avoids %%import."""
+        tpl_doc = LarkDocument(
+            "file:///hover_tpl.lark",
+            'pair{item}: item "," item\nstart: pair{WORD}\nWORD: /[a-z]+/\n',
+        )
+        hover = tpl_doc.get_hover_info(0, 13)
+        assert hover is not None
+        assert "Grammar rule: item" in hover.contents.value
+
+        incomplete_doc = LarkDocument("file:///completion_pct.lark", "%im\n")
+        items_after_percent = incomplete_doc.get_completions(0, 3)
+        import_item = next(c for c in items_after_percent if c.label == "%import")
+        assert import_item.insert_text == "import"

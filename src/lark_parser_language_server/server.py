@@ -1,5 +1,5 @@
 import logging
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 from lsprotocol.types import (
     TEXT_DOCUMENT_COMPLETION,
@@ -10,6 +10,7 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_DOCUMENT_SYMBOL,
     TEXT_DOCUMENT_FORMATTING,
     TEXT_DOCUMENT_HOVER,
+    TEXT_DOCUMENT_RANGE_FORMATTING,
     TEXT_DOCUMENT_REFERENCES,
     CompletionList,
     CompletionParams,
@@ -17,13 +18,12 @@ from lsprotocol.types import (
     DidCloseTextDocumentParams,
     DidOpenTextDocumentParams,
     DocumentFormattingParams,
+    DocumentRangeFormattingParams,
     DocumentSymbol,
     DocumentSymbolParams,
     Hover,
     HoverParams,
     Location,
-    Position,
-    Range,
     ReferenceParams,
     TextDocumentPositionParams,
     TextDocumentSyncKind,
@@ -53,11 +53,11 @@ class LarkLanguageServer(LanguageServer):
             __version__,
             text_document_sync_kind=TextDocumentSyncKind.Full,
         )
-        self.documents: Dict[str, LarkDocument] = {}
+        self.documents: dict[str, LarkDocument] = {}
         self._setup_features()
 
     @property
-    def _features_map(self) -> Dict[str, Callable]:
+    def _features_map(self) -> dict[str, Callable]:
         """Return a mapping of LSP features to their handlers."""
         return {
             TEXT_DOCUMENT_DID_OPEN: self.did_open_handler(),
@@ -69,6 +69,7 @@ class LarkLanguageServer(LanguageServer):
             TEXT_DOCUMENT_REFERENCES: self.references_handler(),
             TEXT_DOCUMENT_DOCUMENT_SYMBOL: self.document_symbol_handler(),
             TEXT_DOCUMENT_FORMATTING: self.document_formatting_handler(),
+            TEXT_DOCUMENT_RANGE_FORMATTING: self.document_range_formatting_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -133,8 +134,8 @@ class LarkLanguageServer(LanguageServer):
 
         return _completion
 
-    def hover_handler(self) -> Callable[[HoverParams], Optional[Hover]]:
-        def _hover(params: HoverParams) -> Optional[Hover]:
+    def hover_handler(self) -> Callable[[HoverParams], Hover | None]:
+        def _hover(params: HoverParams) -> Hover | None:
             """Provide hover information."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -148,10 +149,10 @@ class LarkLanguageServer(LanguageServer):
 
     def definition_handler(
         self,
-    ) -> Callable[[TextDocumentPositionParams], Optional[Location]]:
+    ) -> Callable[[TextDocumentPositionParams], Location | None]:
         def _definition(
             params: TextDocumentPositionParams,
-        ) -> Optional[Location]:
+        ) -> Location | None:
             """Go to definition."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -172,8 +173,8 @@ class LarkLanguageServer(LanguageServer):
 
         return _definition
 
-    def references_handler(self) -> Callable[[ReferenceParams], List[Location]]:
-        def _references(params: ReferenceParams) -> List[Location]:
+    def references_handler(self) -> Callable[[ReferenceParams], list[Location]]:
+        def _references(params: ReferenceParams) -> list[Location]:
             """Find references."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -204,10 +205,10 @@ class LarkLanguageServer(LanguageServer):
 
     def document_symbol_handler(
         self,
-    ) -> Callable[[DocumentSymbolParams], List[DocumentSymbol]]:
+    ) -> Callable[[DocumentSymbolParams], list[DocumentSymbol]]:
         def _document_symbol(
             params: DocumentSymbolParams,
-        ) -> List[DocumentSymbol]:
+        ) -> list[DocumentSymbol]:
             """Provide document symbols for outline view."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -221,24 +222,32 @@ class LarkLanguageServer(LanguageServer):
     def document_formatting_handler(
         self,
     ) -> Callable[[DocumentFormattingParams], list[TextEdit]]:
-
         def _document_formatting(
             params: DocumentFormattingParams,
         ) -> list[TextEdit]:
             """Format the document."""
             uri = params.text_document.uri
             if uri not in self.documents:
-                return [
-                    TextEdit(
-                        range=Range(
-                            start=Position(line=0, character=0),
-                            end=Position(line=0, character=0),
-                        ),
-                        new_text="",
-                    )
-                ]
+                return []
 
-            document = self.documents[uri]
-            return [document.format(options=params.options)]
+            return self.documents[uri].format(options=params.options)
 
         return _document_formatting
+
+    def document_range_formatting_handler(
+        self,
+    ) -> Callable[[DocumentRangeFormattingParams], list[TextEdit]]:
+        def _document_range_formatting(
+            params: DocumentRangeFormattingParams,
+        ) -> list[TextEdit]:
+            """Format a selected range of the document."""
+            uri = params.text_document.uri
+            if uri not in self.documents:
+                return []
+
+            return self.documents[uri].format_range(
+                range_=params.range,
+                options=params.options,
+            )
+
+        return _document_range_formatting

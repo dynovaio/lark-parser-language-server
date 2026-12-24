@@ -5,12 +5,10 @@ from unittest.mock import Mock
 import pytest
 from lark import Token, Tree
 from lark.tree import Meta
-from lsprotocol.types import CompletionItemKind, DocumentSymbol, Location
+from lsprotocol.types import CompletionItemKind, DocumentSymbol, Location, SymbolKind
 from lsprotocol.types import Position as LspPosition
 from lsprotocol.types import Range as LspRange
-from lsprotocol.types import SymbolKind
 
-from lark_parser_language_server.formatter import FORMATTER
 from lark_parser_language_server.symbol_table.flags import Directives, Kind, Modifiers
 from lark_parser_language_server.symbol_table.symbol import (
     KEYWORDS,
@@ -483,8 +481,6 @@ class TestDefinition:
 
     def test_definition_documentation_rule(self):
         """Test Definition.documentation property for rule."""
-        FORMATTER.format_ast_node = Mock(return_value="test_rule")
-
         mock_range = Mock(spec=Range)
         mock_range.to_lsp_range.return_value = LspRange(
             start=LspPosition(line=1, character=2),
@@ -496,22 +492,14 @@ class TestDefinition:
             kind=Kind.RULE,
             range=mock_range,
             selection_range=Mock(),
-            ast_node=Mock(),
+            source_text='test_rule: "hello"',
         )
 
         hover = definition.to_lsp_hover_info()
 
-        expected_documentation = """```lark
-test_rule
-```
-
----
-
-Grammar rule: test_rule
-
----
-
-"""
+        expected_documentation = (
+            '```lark\ntest_rule: "hello"\n```\n\n---\n\nGrammar rule: test_rule'
+        )
         assert hover.contents.value == expected_documentation
         assert hover.range.start.line == 1
         assert hover.range.start.character == 2
@@ -520,27 +508,40 @@ Grammar rule: test_rule
 
     def test_definition_documentation_terminal(self):
         """Test Definition.documentation property for terminal."""
-        FORMATTER.format_ast_node = Mock(return_value="TEST_TERMINAL")
         definition = Definition(
             name="TEST_TERMINAL",
             kind=Kind.TERMINAL,
             range=Mock(),
             selection_range=Mock(),
-            ast_node=Mock(),
+            source_text="TEST_TERMINAL: /[A-Z]+/",
         )
 
-        expected_documentation = """```lark
-TEST_TERMINAL
-```
-
----
-
-Grammar terminal: TEST_TERMINAL
-
----
-
-"""
+        expected_documentation = "```lark\nTEST_TERMINAL: /[A-Z]+/\n```\n\n---\n\nGrammar terminal: TEST_TERMINAL"
         assert definition.documentation == expected_documentation
+
+    def test_definition_documentation_fallback_on_syntax_error(self):
+        """Test Definition.documentation falls back to raw snippet on FormatterError."""
+        definition = Definition(
+            name="broken_rule",
+            kind=Kind.RULE,
+            range=Mock(),
+            selection_range=Mock(),
+            source_text="broken_rule: @@@",
+        )
+
+        assert "```lark\nbroken_rule: @@@\n```" in definition.documentation
+
+    def test_range_extract_text_single_and_multiline(self):
+        """Test Range.extract_text on single-line, multi-line, and empty inputs."""
+        lines = ["start: expr", 'expr: "a"', '    | "b"']
+
+        single = Range(Position(0, 0), Position(0, 11))
+        assert single.extract_text(lines) == "start: expr"
+
+        multi = Range(Position(1, 0), Position(2, 9))
+        assert multi.extract_text(lines) == 'expr: "a"\n    | "b"'
+
+        assert single.extract_text([]) == ""
 
     def test_definition_append_child_new_name(self):
         """Test Definition.append_child with new child name."""
@@ -726,8 +727,6 @@ Grammar terminal: TEST_TERMINAL
 
     def test_definition_to_lsp_hover_info_default_range(self):
         """Test Definition.to_lsp_hover_info with default range."""
-        FORMATTER.format_ast_node = Mock(return_value="test_rule")
-
         mock_range = Mock(spec=Range)
         mock_range.to_lsp_range.return_value = LspRange(
             start=LspPosition(line=1, character=2),
@@ -739,22 +738,14 @@ Grammar terminal: TEST_TERMINAL
             kind=Kind.RULE,
             range=mock_range,
             selection_range=Mock(),
-            ast_node=Mock(),
+            source_text='test_rule: "hello"',
         )
 
         hover = definition.to_lsp_hover_info()
 
-        expected_documentation = """```lark
-test_rule
-```
-
----
-
-Grammar rule: test_rule
-
----
-
-"""
+        expected_documentation = (
+            '```lark\ntest_rule: "hello"\n```\n\n---\n\nGrammar rule: test_rule'
+        )
 
         assert hover.contents.value == expected_documentation
         assert hover.range.start.line == 1
@@ -933,6 +924,25 @@ class TestKeyword:
         assert item.detail == "Keyword"
         assert item.documentation == "Lark keyword: import"
 
+    def test_keyword_to_lsp_completion_item_with_prefix(self):
+        """Test Keyword.to_lsp_completion_item with % directive prefix."""
+        keyword = Keyword(name="import")
+
+        without_leading = keyword.to_lsp_completion_item(
+            include_prefix=True,
+            has_leading_percent=False,
+        )
+        assert without_leading.label == "%import"
+        assert without_leading.insert_text == "%import"
+        assert without_leading.filter_text == "import"
+
+        with_leading = keyword.to_lsp_completion_item(
+            include_prefix=True,
+            has_leading_percent=True,
+        )
+        assert with_leading.label == "%import"
+        assert with_leading.insert_text == "import"
+
 
 class TestModuleConstants:
     """Test cases for module-level constants."""
@@ -990,6 +1000,8 @@ class TestModuleIntegration:
         assert Directives.EXTENDED in definition.directives
         assert Modifiers.INLINED in definition.modifiers
         assert Modifiers.PINNED in definition.modifiers
+        assert "* Overridden." in definition.documentation
+        assert "* Extended." in definition.documentation
 
     def test_nested_definitions(self):
         """Test nested definition structure."""
