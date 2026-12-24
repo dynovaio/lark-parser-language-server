@@ -12,4 +12,4 @@ site:
     footer: ./_site/footer.md
   actions:
     - title: "{{VERSION_PLACEHOLDER}}"
-      url: "/open-source/lark-parser-language-server/versions.html"
+      url: "https://softbutterfly.gitlab.io/open-source/lark-parser-language-server/versions.html"
