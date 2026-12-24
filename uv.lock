@@ -469,6 +469,15 @@ wheels = [
 ]
 
 [[package]]
+name = "click"
+version = "8.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz", hash = "sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4", size = 399151, upload-time = "2026-11-06T17:37:01.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl", hash = "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37", size = 126163, upload-time = "2026-11-06T17:36:59.287Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1197,11 +1206,25 @@ wheels = [
 ]
 
 [[package]]
+name = "lark-parser-formatter"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "lark" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1a/67/8a158c54623ce5ac10733ac6507562a14246f2a5e06d9ca60063c29414ca/lark_parser_formatter-0.1.0.tar.gz", hash = "sha256:f594022dbe6050a01b04842200698d4295054dddc13b31e98b8ebfae4a4f60a9", size = 34035, upload-time = "2026-12-23T19:48:13.596Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0c/a7/6a4113976df4f9a3417f223a40664944887060a07098043b571f72890f1a/lark_parser_formatter-0.1.0-py3-none-any.whl", hash = "sha256:0f5de1547affcbb4886ca48048249fb350df9958a3a4e987c1200feec6070085", size = 32848, upload-time = "2026-12-23T19:48:12.268Z" },
+]
+
+[[package]]
 name = "lark-parser-language-server"
 version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "lark" },
+    { name = "lark-parser-formatter" },
     { name = "pygls" },
 ]
 
@@ -1230,6 +1253,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "lark", specifier = ">=1.1.0,<2.0.0" },
+    { name = "lark-parser-formatter", specifier = ">=0.1.0,<0.2.0" },
     { name = "pygls", specifier = ">=1.3.1,<2.0.0" },
 ]
 
