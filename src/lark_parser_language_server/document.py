@@ -1,6 +1,7 @@
 import logging
 import traceback
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from lark import Lark, Tree
 from lsprotocol.types import (
@@ -77,7 +78,9 @@ class LarkDocument:
         return _on_parse_error
 
     def _load_document_grammar(self) -> None:
-        source_path = to_fs_path(self.uri)
+        source_path = (
+            to_fs_path(self.uri) if urlparse(self.uri).scheme == "file" else None
+        )
 
         kwargs: Dict[str, str] = {}
 
