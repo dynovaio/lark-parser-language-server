@@ -506,7 +506,15 @@ class TestImport:
 
     def test_import_creation_single_path(self):
         """Test Import creation with single path."""
-        path_and_symbol = ["path.to.module", Token("RULE", "symbol")]
+        path_and_symbol = (
+            "",
+            [
+                Token("RULE", "path"),
+                Token("RULE", "to"),
+                Token("RULE", "module"),
+                Token("RULE", "symbol"),
+            ],
+        )
         tree = Tree("import", [path_and_symbol])
 
         import_node = Import(tree)
@@ -516,7 +524,7 @@ class TestImport:
         assert import_node.alias is None
 
     def test_import_creation_with_alias(self):
-        """Test Import creation with alias."""
+        """Test Import creation with alias (flat token fallback and tuple form)."""
         path_tokens = [
             Token("RULE", "path"),
             Token("RULE", "to"),
@@ -532,20 +540,60 @@ class TestImport:
         assert import_node.alias is alias_token
 
     def test_import_creation_multiple_symbols(self):
-        """Test Import creation with multiple symbols."""
-        path_tokens = "path.to.module"
+        """Test Import creation with dotted and multi-dot relative paths."""
+        path_tuple = (
+            "..",
+            [
+                Token("RULE", "path"),
+                Token("RULE", "to"),
+                Token("RULE", "module"),
+            ],
+        )
         symbols = [Token("RULE", "symbol1"), Token("RULE", "symbol2")]
-        tree = Tree("import", [path_tokens, symbols])
+        tree = Tree("import", [path_tuple, symbols])
 
         import_node = Import(tree)
-        assert import_node.path == "path.to.module"
+        assert import_node.path == "..path.to.module"
         assert len(import_node.symbols) == 2
         assert import_node.symbols[0].value == "symbol1"
         assert import_node.symbols[1].value == "symbol2"
 
+    def test_import_end_to_end_dotted_and_multi_dot_relative(self):
+        """Test end-to-end parsing and AST construction of dotted and ..%import directives."""
+        from lark_parser_language_server.parser import PARSER
+        from lark_parser_language_server.syntax_tree import AST_BUILDER
+
+        source = (
+            "%import a.b (X, Y)\n"
+            "%import .a.b (X, Y)\n"
+            "%import ..common.WS\n"
+            "%import ..common (WS, NUMBER)\n"
+            "%import ...shared.tokens.IDENT -> ID\n"
+        )
+        ast = AST_BUILDER.build(PARSER.parse(source))
+        imports = [stmt for stmt in ast.statements if isinstance(stmt, Import)]
+        assert len(imports) == 5
+
+        assert imports[0].path == "a.b"
+        assert [str(s) for s in imports[0].symbols] == ["X", "Y"]
+        assert imports[0].alias is None
+
+        assert imports[1].path == ".a.b"
+        assert [str(s) for s in imports[1].symbols] == ["X", "Y"]
+
+        assert imports[2].path == "..common"
+        assert [str(s) for s in imports[2].symbols] == ["WS"]
+
+        assert imports[3].path == "..common"
+        assert [str(s) for s in imports[3].symbols] == ["WS", "NUMBER"]
+
+        assert imports[4].path == "...shared.tokens"
+        assert [str(s) for s in imports[4].symbols] == ["IDENT"]
+        assert str(imports[4].alias) == "ID"
+
     def test_import_repr(self):
         """Test Import __repr__ method."""
-        path_and_symbol = ["path.to.module", Token("RULE", "symbol")]
+        path_and_symbol = ("", [Token("RULE", "module"), Token("RULE", "symbol")])
         tree = Tree("import", [path_and_symbol])
 
         import_node = Import(tree)

@@ -8,8 +8,9 @@
 // - Lark is not bootstrapped, its parser is implemented in load_grammar.py
 // - This grammar is used to parse Lark files, including itself and is based
 //   on the Lark grammar from load_grammar.py.
-// - This grammar does not ignore comments as they are needed for the language
-//   server to propper formatting and provide code actions.
+// - Comments (// and #) are ignored at the lexer level (%ignore COMMENT),
+//   including leading whitespace so inline and lifted comments inside
+//   multiline rules do not split alternatives before _NL_OR.
 
 start: _list
 
@@ -23,7 +24,6 @@ _item:  rule
     | declare
     | override
     | extend
-    | comment
     | _NL
 
 rule: rule_modifiers RULE template_params priority _COLON expansions
@@ -107,7 +107,18 @@ _import_path: import_lib
 
 import_lib: _import_args
 
-import_rel: _DOT _import_args
+import_rel: rel_dots _import_args
+
+rel_dots: _rel_dots
+
+_rel_dots: single_dot
+    | double_dot
+    | _rel_dots single_dot
+    | _rel_dots double_dot
+
+single_dot: _DOT
+
+double_dot: _DOTDOT
 
 _import_args: name
     | _import_args _DOT name
@@ -122,8 +133,6 @@ _declare_args: symbol
 
 literal: REGEXP
     | STRING
-
-comment: COMMENT
 
 // Lexer rules
 _LPAR: /\(/
@@ -147,7 +156,7 @@ REGEXP: /\/(?!\/)(\\\/|\\\\|[^\/])*?\/[imslux]*/
 _NL: /(\r?\n)+\s*/
 _NL_OR: /(\r?\n)+\s*\|/
 WS: /[ \t]+/
-COMMENT: /(\/\/|#)[^\r\n]*/
+COMMENT: /\s*(\/\/|#)[^\r\n]*/
 BACKSLASH: /\\[ ]*\r?\n/
 _TO: "->"
 _IGNORE: /%ignore/
@@ -159,3 +168,4 @@ NUMBER: /[+-]?\d+/
 
 %ignore WS
 %ignore BACKSLASH
+%ignore COMMENT

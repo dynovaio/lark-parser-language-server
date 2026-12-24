@@ -180,6 +180,47 @@ class TestDocumentFormatting:
         reloaded = LarkDocument(grammar_file.as_uri(), result)
         assert reloaded.get_diagnostics() == []
 
+    def test_format_supports_v021_multi_dot_relative_imports_and_hover(self, tmp_path):
+        """Support multi-dot relative imports introduced in formatter 0.2.1 across format and hover."""
+        config_file = tmp_path / ".lark-formatter.toml"
+        config_file.write_text(
+            "group_imports = true\ncollapse_imports = true\n",
+            encoding="utf-8",
+        )
+        grammar_file = tmp_path / "nested" / "sub" / "grammar.lark"
+        grammar_file.parent.mkdir(parents=True)
+        source = (
+            'start: WORD NUMBER\nWORD: "w"\n'
+            "%import ..common.WS\n"
+            "%import ..common.NUMBER\n"
+            "%import ...shared.tokens (IDENT)\n"
+            "%ignore WS\n"
+        )
+        grammar_file.write_text(source, encoding="utf-8")
+
+        doc = LarkDocument(grammar_file.as_uri(), source)
+        edits = doc.format(FormattingOptions(tab_size=4, insert_spaces=True))
+
+        assert len(edits) == 1
+        result = _apply_edit(source, edits[0])
+        assert "%import ...shared.tokens (IDENT)\n" in result
+        assert "%import ..common (NUMBER, WS)\n" in result
+        assert "%import .common (" not in result
+
+        reloaded = LarkDocument(grammar_file.as_uri(), result)
+        messages = [d.message for d in reloaded.get_diagnostics()]
+        assert not any(msg.startswith("Parse error:") for msg in messages)
+
+        # Hover over NUMBER resolves its imported definition and formats ..common path
+        num_line = next(
+            idx for idx, line in enumerate(reloaded.lines) if line.startswith("start")
+        )
+        num_col = reloaded.lines[num_line].index("NUMBER") + 1
+        hover = reloaded.get_hover_info(num_line, num_col)
+        assert hover is not None
+        assert "* Imported from `..common`" in hover.contents.value
+        assert "%import ..common (NUMBER, WS)" in hover.contents.value
+
 
 class TestDocumentRangeFormatting:
     """Tests for LarkDocument.format_range powered by compute_range_edit."""

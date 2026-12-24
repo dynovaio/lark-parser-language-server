@@ -689,16 +689,17 @@ class TestPhase2SemanticFixes:
         assert doc.get_symbol_at_position(2, 3) is None  # on %ignore
         assert doc.get_symbol_at_position(1, 2) == ("start", 0, 5)
 
-        # Fallback line scanner when _parsed_tree is unavailable (broken buffer)
+        # Fallback line scanner when a lexical error occurs earlier in the buffer
         broken = LarkDocument(
             "file:///broken.lark",
-            '# hash comment\nstart: "esc\\"str" // trailing\n%im\n',
+            '%im\n# hash comment\nstart: "esc\\"str" // trailing\n',
         )
-        assert broken._parsed_tree is None
-        assert broken.get_symbol_at_position(0, 3) is None  # inside # comment
-        assert broken.get_symbol_at_position(1, 9) is None  # inside escaped string
-        assert broken.get_symbol_at_position(1, 22) is None  # inside // comment
-        assert broken.get_symbol_at_position(1, 2) == ("start", 0, 5)
+        assert len(broken.get_diagnostics()) > 0
+        assert broken.get_symbol_at_position(1, 3) is None  # inside # comment
+        assert broken.get_symbol_at_position(2, 7) is None  # on opening quote
+        assert broken.get_symbol_at_position(2, 9) is None  # inside escaped string
+        assert broken.get_symbol_at_position(2, 22) is None  # inside // comment
+        assert broken.get_symbol_at_position(2, 2) == ("start", 0, 5)
 
     def test_hover_on_template_parameter_and_percent_completion(self):
         """Test hover resolves local template parameter and completion avoids %%import."""
@@ -714,3 +715,57 @@ class TestPhase2SemanticFixes:
         items_after_percent = incomplete_doc.get_completions(0, 3)
         import_item = next(c for c in items_after_percent if c.label == "%import")
         assert import_item.insert_text == "import"
+
+    def test_multiline_rules_with_inline_and_lifted_comments_have_zero_diagnostics(
+        self,
+    ):
+        """Test multiline rules with inline and lifted comments before | do not emit _NL_OR errors."""
+        source = (
+            '?spec_atom : "(" spec_expr ")" // inline comment before alternative\n'
+            "    // lifted comment before |\n"
+            "    # hash comment before |\n"
+            "    | spec\n\n"
+            'spec_expr : ("a"\n'
+            "    // comment inside parenthesized alternatives\n"
+            '    | "b")\n\n'
+            "spec : /#[a-z]+/ spec_expr\n"
+        )
+        doc = LarkDocument("file:///multiline_comments.lark", source)
+
+        assert doc.get_diagnostics() == []
+        # Cursor inside lifted comment returns None
+        assert doc.get_symbol_at_position(1, 10) is None
+        # Cursor inside /#[a-z]+/ regex returns None, but symbol after /#[a-z]+/ resolves
+        assert doc.get_symbol_at_position(9, 9) is None
+        assert doc.get_symbol_at_position(9, 18) == ("spec_expr", 17, 26)
+
+    def test_multi_dot_relative_imports_populate_symbol_table_without_parse_error(
+        self,
+    ):
+        """Test ..common imports build AST and symbol table with zero Parse error or cascade errors."""
+        source = (
+            "%import ..common.WS\n"
+            "%import ..common (NUMBER, WORD)\n"
+            "start: WORD NUMBER\n"
+            "%ignore WS\n"
+        )
+        doc = LarkDocument("file:///nested/sub/grammar.lark", source)
+
+        messages = [d.message for d in doc.get_diagnostics()]
+        assert not any(msg.startswith("Parse error:") for msg in messages)
+        assert not any("No definition found" in msg for msg in messages)
+        assert "WS" in doc._symbol_table.definitions
+        assert "NUMBER" in doc._symbol_table.definitions
+        assert "WORD" in doc._symbol_table.definitions
+
+    def test_declared_abstract_lowercase_rules_do_not_crash_grammar_validation(self):
+        """Test modular sub-grammars with %declare lowercase rules have zero false diagnostics."""
+        source = "%declare _INDENT subrule\nhelper: _INDENT subrule\n"
+        doc = LarkDocument("file:///subgrammar.lark", source)
+
+        assert doc.get_diagnostics() == []
+
+        # Also cover %declare start without local body
+        declared_start = '%declare start\nhelper: "ok"\n'
+        doc_start = LarkDocument("file:///declared_start.lark", declared_start)
+        assert doc_start.get_diagnostics() == []

@@ -29,6 +29,7 @@ from pygls.uris import to_fs_path
 
 from lark_parser_language_server.parser import PARSER
 from lark_parser_language_server.symbol_table import SymbolTable
+from lark_parser_language_server.symbol_table.flags import Directives, Kind
 from lark_parser_language_server.symbol_table.symbol import (
     KEYWORDS,
     Definition,
@@ -133,15 +134,32 @@ class LarkDocument:
 
         return _on_parse_error
 
+    def _get_unimplemented_declared_rules(self) -> list[str]:
+        declared_only: list[str] = []
+        for name, definitions in self._symbol_table.definitions.items():
+            rule_defs = [d for d in definitions if d.kind == Kind.RULE]
+            if rule_defs and all(
+                bool(d.directives & Directives.DECLARED) for d in rule_defs
+            ):
+                declared_only.append(name)
+        return declared_only
+
     def _get_grammar_start_rules(self) -> str | list[str]:
+        declared_only = set(self._get_unimplemented_declared_rules())
         rule_defs = self._symbol_table.get_rule_definitions()
         for definition in rule_defs:
-            if definition.name == "start" and not definition.children:
+            if (
+                definition.name == "start"
+                and not definition.children
+                and definition.name not in declared_only
+            ):
                 return "start"
 
         return list(
             dict.fromkeys(
-                definition.name for definition in rule_defs if not definition.children
+                definition.name
+                for definition in rule_defs
+                if not definition.children and definition.name not in declared_only
             )
         )
 
@@ -165,6 +183,8 @@ class LarkDocument:
         # and use Earley + dynamic start rules to avoid false errors on
         # Windows buffers, start-less sub-grammars, and non-LALR grammars.
         normalized_source = self.source.replace("\r\n", "\n")
+        for rule_name in self._get_unimplemented_declared_rules():
+            normalized_source += f"\n%override {rule_name}:"
         try:
             Lark(
                 normalized_source,
@@ -282,12 +302,10 @@ class LarkDocument:
 
     def _is_in_non_symbol_token(self, line: int, column: int) -> bool:
         """Return True if 0-based (line, column) lies inside a comment or literal."""
-        if isinstance(self._parsed_tree, Tree):
-            for token in self._parsed_tree.scan_values(
-                lambda val: (
-                    isinstance(val, Token) and val.type in _NON_SYMBOL_TOKEN_TYPES
-                )
-            ):
+        try:
+            for token in PARSER.lex(self.source, dont_ignore=True):
+                if token.type not in _NON_SYMBOL_TOKEN_TYPES:
+                    continue
                 start_line = (token.line or 1) - 1
                 start_col = (token.column or 1) - 1
                 end_line = (token.end_line or token.line or 1) - 1
@@ -296,8 +314,9 @@ class LarkDocument:
                 ) - 1
                 if (start_line, start_col) <= (line, column) < (end_line, end_col):
                     return True
-
-        return _is_in_line_comment_or_string(self.lines[line], column)
+            return False
+        except LarkError:
+            return _is_in_line_comment_or_string(self.lines[line], column)
 
     def get_symbol_at_position(
         self, line: int, column: int
