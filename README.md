@@ -44,14 +44,24 @@ pip install lark-parser-language-server
 
 ## Usage
 
-Run the language server
+Run the language server as a Python module:
 
 ```bash
 # Run the server
-python -m lark_language_server
+python -m lark_parser_language_server
 
 # Run with TCP (for debugging)
-python -m lark_language_server --tcp --host 127.0.0.1 --port 2087
+python -m lark_parser_language_server --tcp --host 127.0.0.1 --port 2087
+```
+
+Alternatively, use the `lark-parser-language-server` console script:
+
+```bash
+# Run the server
+lark-parser-language-server
+
+# Run with TCP (for debugging)
+lark-parser-language-server --tcp --host 127.0.0.1 --port 2087
 ```
 
 ## Docs
