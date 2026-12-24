@@ -296,11 +296,26 @@ pages:
   script:
     - mkdir -p pages-backup public
     - |
-      for REF in $(git --no-pager tag -l 'v*') master develop; do
+      if curl --silent --show-error --fail --location --output artifacts.zip "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/jobs/artifacts/develop/download?job=pages"; then
+        unzip -q artifacts.zip -d extracted_artifacts 2>/dev/null || true
+        if [ -d "extracted_artifacts/public" ]; then
+          rsync -a extracted_artifacts/public/ pages-backup/ >/dev/null || true
+        fi
+        rm -rf artifacts.zip extracted_artifacts
+      else
+        echo "No previous pages artifact for develop, skipping."
+      fi
+    - |
+      for REF in $(git --no-pager tag -l --sort=v:refname 'v*'); do
         if curl --silent --show-error --fail --location --output artifacts.zip "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/jobs/artifacts/${REF}/download?job=pages"; then
           unzip -q artifacts.zip -d extracted_artifacts 2>/dev/null || true
-          if [ -d "extracted_artifacts/public" ]; then
-            rsync -a extracted_artifacts/public/ pages-backup/ >/dev/null || true
+          if [ -d "extracted_artifacts/public/${REF}" ]; then
+            mkdir -p "pages-backup/${REF}"
+            rsync -a --delete "extracted_artifacts/public/${REF}/" "pages-backup/${REF}/" >/dev/null || true
+          fi
+          if [ -d "extracted_artifacts/public/stable" ]; then
+            mkdir -p "pages-backup/stable"
+            rsync -a --delete "extracted_artifacts/public/stable/" "pages-backup/stable/" >/dev/null || true
           fi
           rm -rf artifacts.zip extracted_artifacts
         else
@@ -319,7 +334,9 @@ pages:
         cp _site/site.yml.bak _site/site.yml
         sed -i "s/{{VERSION_PLACEHOLDER}}/${version_label}/g" _site/site.yml
         export BASE_URL="/open-source/lark-parser-language-server/${target_dir}"
-        rm -rf _build
+        if [ -d "_build" ]; then
+          find _build -mindepth 1 -maxdepth 1 ! -name templates -exec rm -rf {} +
+        fi
         uv run poe docs:build
         mkdir -p "public/${target_dir}"
         rsync -a --delete _build/html/ "public/${target_dir}/" >/dev/null
