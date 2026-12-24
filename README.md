@@ -96,8 +96,8 @@ This project is licensed under the terms of the Apache-2.0 license. See the
 [badge-pypi-downloads]: https://img.shields.io/pypi/dm/lark-parser-language-server
 [badge-pypi-license]: https://img.shields.io/pypi/l/lark-parser-language-server
 
-[repository]: https://github.com/dynovaio/lark-parser-language-server
-[docs]: https://dynovaio.github.io/lark-parser-language-server
-[changelog]: https://github.com/dynovaio/lark-parser-language-server/blob/develop/CHANGELOG.md
-[contributors]: https://github.com/dynovaio/lark-parser-language-server/graphs/contributors
-[license]: https://github.com/dynovaio/lark-parser-language-server/blob/develop/LICENSE
+[repository]: https://gitlab.com/softbutterfly/open-source/lark-parser-language-server
+[docs]: https://softbutterfly.gitlab.io/open-source/lark-parser-language-server
+[changelog]: https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/blob/develop/CHANGELOG.md
+[contributors]: https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/graphs/develop
+[license]: https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/blob/develop/LICENSE

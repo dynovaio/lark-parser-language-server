@@ -10,7 +10,7 @@
 Clone the project
 
 ```bash
-git clone https://github.com/dynovaio/lark-parser-language-server.git
+git clone https://gitlab.com/softbutterfly/open-source/lark-parser-language-server.git
 cd lark-parser-language-server
 ```
 

@@ -47,13 +47,13 @@ dependencies = [
 ]
 
 [project.urls]
-"Bug Tracker" = "https://github.com/dynovaio/lark-parser-language-server/issues"
-Changelog = "https://github.com/dynovaio/lark-parser-language-server/blob/master/CHANGELOG.md"
-Documentation = "https://dynovaio.github.io/lark-parser-language-server"
-Download = "https://github.com/dynovaio/lark-parser-language-server/archive/refs/tags/v0.4.0.zip"
-Homepage = "https://github.com/dynovaio/lark-parser-language-server"
-Issues = "https://github.com/dynovaio/lark-parser-language-server/issues"
-Repository = "https://github.com/dynovaio/lark-parser-language-server"
+"Bug Tracker" = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/issues"
+Changelog = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/blob/master/CHANGELOG.md"
+Documentation = "https://softbutterfly.gitlab.io/open-source/lark-parser-language-server"
+Download = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/archive/v0.4.0/archive.zip"
+Homepage = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server"
+Issues = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/issues"
+Repository = "https://gitlab.com/softbutterfly/open-source/lark-parser-language-server"
 
 [project.scripts]
 lark-parser-language-server = "lark_parser_language_server.__main__:main"
