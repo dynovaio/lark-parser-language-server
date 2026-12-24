@@ -128,15 +128,10 @@ version_files = [
 ] }
 
 [tool.poe.tasks."docs:build"]
-shell = """
-cp README.md README.md.bak
-trap 'mv README.md.bak README.md' EXIT
-sed -i -e '/pypi:badge:/d' -e '/Codacy.*Badge/d' -e '/Gitlab Pipeline Status/d' README.md
-uv run jupyter book build --html
-"""
+shell = 'HOST="${HOST:-127.0.0.1}" NODE_OPTIONS="${NODE_OPTIONS:---dns-result-order=ipv4first}" uv run jupyter book build --html'
 
 [tool.poe.tasks."docs:start"]
-shell = "uv run jupyter book start"
+shell = 'HOST="${HOST:-127.0.0.1}" NODE_OPTIONS="${NODE_OPTIONS:---dns-result-order=ipv4first}" uv run jupyter book start'
 
 [tool.poe.tasks."release"]
 shell = """
