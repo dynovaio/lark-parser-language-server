@@ -434,7 +434,7 @@ class TestFormatOverride:
             mock_format.return_value = "definition_content"
 
             result = _format_override(override)
-            assert result == "%extend definition_content"
+            assert result == "%override definition_content"
 
 
 class TestFormatRange:

@@ -39,12 +39,11 @@ from lsprotocol.types import (
     TextEdit,
     VersionedTextDocumentIdentifier,
 )
-from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
 
-from lark_parser_language_server import __version__
+from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import LarkLanguageServer
-from lark_parser_language_server.version import VERSION
+from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
 
 
 class TestLarkLanguageServer:
@@ -941,9 +940,9 @@ class TestLarkLanguageServer:
     def test_server_name_and_version(self):
         """Test server name and version properties."""
         assert self.server.name == "lark-parser-language-server"
-        assert self.server.version == ".".join(VERSION)
+        assert self.server.version == ".".join(str(v) for v in VERSION)
 
-        # Test that version matches what's in version.py
+        # Test that version matches __version__
         assert self.server.version == __version__
 
     def test_definition_handler_no_symbol_info(self):

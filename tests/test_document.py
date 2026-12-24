@@ -12,6 +12,8 @@ from lsprotocol.types import (
     Range,
     SymbolKind,
 )
+
+from lark_parser_language_server.document import LarkDocument
 from tests.fixtures import (
     COMMENTED_GRAMMAR,
     EMPTY_GRAMMAR,
@@ -22,8 +24,6 @@ from tests.fixtures import (
     UNDEFINED_REFERENCES_GRAMMAR,
     VALID_GRAMMAR,
 )
-
-from lark_parser_language_server.document import LarkDocument
 
 
 class TestLarkDocument:

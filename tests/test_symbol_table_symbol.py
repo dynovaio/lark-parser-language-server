@@ -5,10 +5,9 @@ from unittest.mock import Mock
 import pytest
 from lark import Token, Tree
 from lark.tree import Meta
-from lsprotocol.types import CompletionItemKind, DocumentSymbol, Location
+from lsprotocol.types import CompletionItemKind, DocumentSymbol, Location, SymbolKind
 from lsprotocol.types import Position as LspPosition
 from lsprotocol.types import Range as LspRange
-from lsprotocol.types import SymbolKind
 
 from lark_parser_language_server.formatter import FORMATTER
 from lark_parser_language_server.symbol_table.flags import Directives, Kind, Modifiers

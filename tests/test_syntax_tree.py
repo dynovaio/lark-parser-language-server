@@ -220,6 +220,14 @@ class TestAstBuilder:
 class TestSyntaxTree:
     """Test module-level functions and variables in syntax_tree/__init__.py."""
 
+    def setup_method(self):
+        """Clear the builder cache before each test."""
+        _get_ast_builder.cache_clear()
+
+    def teardown_method(self):
+        """Clear the builder cache after each test."""
+        _get_ast_builder.cache_clear()
+
     def test_get_ast_builder_returns_builder_instance(self):
         """Test that _get_ast_builder returns an AstBuilder instance."""
         builder = _get_ast_builder()
@@ -227,63 +235,50 @@ class TestSyntaxTree:
 
     def test_get_ast_builder_caches_result(self):
         """Test that _get_ast_builder caches the builder instance."""
-        # Clear any existing cache
-        if hasattr(_get_ast_builder, "cache"):
-            delattr(_get_ast_builder, "cache")
-
         builder1 = _get_ast_builder()
         builder2 = _get_ast_builder()
 
-        # Should return the same cached instance
         assert builder1 is builder2
+        assert _get_ast_builder.cache_info().hits >= 1
 
     def test_get_ast_builder_with_cached_instance(self):
-        """Test that _get_ast_builder returns cached instance when available."""
-        # Create a mock builder and set it as cache
-        mock_builder = Mock(spec=AstBuilder)
-        setattr(_get_ast_builder, "cache", mock_builder)
+        """Test that _get_ast_builder returns cached instance without recreating it."""
+        with patch(
+            "lark_parser_language_server.syntax_tree.ast_utils.create_transformer"
+        ) as mock_create_transformer:
+            mock_builder = Mock(spec=AstBuilder)
+            mock_create_transformer.return_value = mock_builder
 
-        result = _get_ast_builder()
-        assert result is mock_builder
+            first = _get_ast_builder()
+            second = _get_ast_builder()
+
+            assert first is mock_builder
+            assert second is mock_builder
+            mock_create_transformer.assert_called_once()
 
     @patch("lark_parser_language_server.syntax_tree.ast_utils.create_transformer")
     def test_get_ast_builder_creates_transformer(self, mock_create_transformer):
         """Test that _get_ast_builder creates transformer with correct parameters."""
-        # Clear cache to force creation
-        if hasattr(_get_ast_builder, "cache"):
-            delattr(_get_ast_builder, "cache")
-
         mock_transformer = Mock(spec=AstBuilder)
         mock_create_transformer.return_value = mock_transformer
 
-        # Call _get_ast_builder
         result = _get_ast_builder()
 
-        # Verify create_transformer was called
         assert mock_create_transformer.called
         _, kwargs = mock_create_transformer.call_args
 
-        # Check that the decorator_factory argument uses partial with v_args
         assert "decorator_factory" in kwargs
         decorator_factory = kwargs["decorator_factory"]
-
-        # The decorator factory should be a partial function
         assert hasattr(decorator_factory, "func")
-
-        # Should return the mocked transformer
         assert result is mock_transformer
 
     def test_get_ast_builder_sets_cache_attribute(self):
-        """Test that _get_ast_builder sets the cache attribute on itself."""
-        # Clear any existing cache
-        if hasattr(_get_ast_builder, "cache"):
-            delattr(_get_ast_builder, "cache")
+        """Test that _get_ast_builder uses functools.cache metadata."""
+        assert _get_ast_builder.cache_info().currsize == 0
 
-        builder = _get_ast_builder()
+        _get_ast_builder()
 
-        # Verify cache attribute is set
-        assert hasattr(_get_ast_builder, "cache")
-        assert getattr(_get_ast_builder, "cache") is builder
+        assert _get_ast_builder.cache_info().currsize == 1
 
     def test_ast_builder_global_variable_is_builder_instance(self):
         """Test that AST_BUILDER global variable is an AstBuilder instance."""
@@ -291,24 +286,16 @@ class TestSyntaxTree:
 
     def test_ast_builder_global_variable_is_cached_builder(self):
         """Test that AST_BUILDER global variable comes from the cached result."""
-        # This test verifies that AST_BUILDER is created from _get_ast_builder
         assert isinstance(AST_BUILDER, AstBuilder)
-
-        # After module import, _get_ast_builder should have a cache
-        # We can't guarantee they're the same instance since AST_BUILDER
-        # is created at import time, but we can verify both exist
         current_builder = _get_ast_builder()
-        # The returned builder should have the expected methods
         assert hasattr(current_builder, "build")
         assert hasattr(current_builder, "transform")
 
     def test_module_exports_ast_classes(self):
         """Test that the module properly exports Ast and AstNode."""
-        # These should be imported from the nodes module
         assert Ast is not None
         assert AstNode is not None
 
-        # Verify they are classes we can instantiate
         tree = Tree("test", [])
         ast_node = AstNode(tree)
         assert isinstance(ast_node, AstNode)
@@ -316,20 +303,14 @@ class TestSyntaxTree:
     @patch("lark_parser_language_server.syntax_tree.ast_utils.create_transformer")
     def test_get_ast_builder_uses_correct_module(self, mock_create_transformer):
         """Test that _get_ast_builder uses the correct ast_nodes_module."""
-        # Clear cache to force creation
-        if hasattr(_get_ast_builder, "cache"):
-            delattr(_get_ast_builder, "cache")
-
         mock_transformer = Mock(spec=AstBuilder)
         mock_create_transformer.return_value = mock_transformer
 
         _get_ast_builder()
 
-        # Verify create_transformer was called with the correct module
         args, _ = mock_create_transformer.call_args
-        assert len(args) >= 2  # Should have module and base_transformer arguments
+        assert len(args) >= 2
 
-        # The first argument should be the ast_nodes_module
         ast_nodes_module = args[0]
-        assert hasattr(ast_nodes_module, "Ast")  # Should have the Ast class
-        assert hasattr(ast_nodes_module, "AstNode")  # Should have the AstNode class
+        assert hasattr(ast_nodes_module, "Ast")
+        assert hasattr(ast_nodes_module, "AstNode")
