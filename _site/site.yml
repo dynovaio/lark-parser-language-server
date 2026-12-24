@@ -2,6 +2,7 @@ version: 1
 project:
   plugins:
     - ./_site/plugins/myst-dedup-title.mjs
+    - ./_site/plugins/myst-lightbox.mjs
 site:
   template: book-theme
   options:
