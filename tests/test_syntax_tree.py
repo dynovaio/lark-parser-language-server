@@ -118,15 +118,26 @@ class TestAstBuilder:
         tree = Tree("import_lib", ["path", "to", "module", "symbol"])
 
         result = builder.import_lib(tree)
-        assert result == ["path.to.module", "symbol"]
+        assert result == ("", ["path", "to", "module", "symbol"])
 
     def test_ast_builder_import_rel(self):
-        """Test import_rel method."""
+        """Test import_rel method with explicit leading dots and legacy fallback."""
         builder = AstBuilder()
-        tree = Tree("import_rel", ["path", "to", "module", "symbol"])
+        assert builder.single_dot(Tree("single_dot", [])) == "."
+        assert builder.double_dot(Tree("double_dot", [])) == ".."
+        assert builder.rel_dots(Tree("rel_dots", ["..", "."])) == "..."
 
-        result = builder.import_rel(tree)
-        assert result == [".path.to.module", "symbol"]
+        tree_multi = Tree("import_rel", ["..", "path", "to", "module", "symbol"])
+        assert builder.import_rel(tree_multi) == (
+            "..",
+            ["path", "to", "module", "symbol"],
+        )
+
+        tree_fallback = Tree("import_rel", ["path", "to", "module", "symbol"])
+        assert builder.import_rel(tree_fallback) == (
+            ".",
+            ["path", "to", "module", "symbol"],
+        )
 
     def test_ast_builder_name_list_with_items(self):
         """Test name_list method with items."""

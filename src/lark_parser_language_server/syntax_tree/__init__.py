@@ -38,13 +38,23 @@ class AstBuilder(Transformer):
             else None
         )
 
+    def single_dot(self, _tree):
+        return "."
+
+    def double_dot(self, _tree):
+        return ".."
+
+    def rel_dots(self, tree):
+        return "".join(tree.children)
+
     def import_lib(self, tree):
-        items = tree.children
-        return [".".join(items[:-1]), items[-1]]
+        return ("", list(tree.children))
 
     def import_rel(self, tree):
         items = tree.children
-        return ["." + ".".join(items[:-1]), items[-1]]
+        if items and isinstance(items[0], str) and set(items[0]) == {"."}:
+            return (items[0], list(items[1:]))
+        return (".", list(items))
 
     def name_list(self, tree):
         items = tree.children
