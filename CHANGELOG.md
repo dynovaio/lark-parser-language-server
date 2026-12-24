@@ -226,6 +226,13 @@
   * Semantic analysis
   * Formatting
 
+## v0.5.1 (2026-12-24)
+
+### Bug Fixes
+
+- **document**: use lexer stream for non-symbol checks and stub abstract %declare rules
+- **grammar**: ignore comments in lexer and preserve multi-dot import paths
+
 ## v0.5.0 (2026-12-24)
 
 ### Bug Fixes
