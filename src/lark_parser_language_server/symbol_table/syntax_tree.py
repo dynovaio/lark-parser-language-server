@@ -26,7 +26,7 @@ def definitions_from_declare(declare: Declare) -> list[Definition]:
             name=str(symbol),
             kind=Kind.RULE if symbol.type == "RULE" else Kind.TERMINAL,
             range=Range.from_meta(declare.meta),
-            selection_range=Range.from_token(cast(Token, symbol)),
+            selection_range=Range.from_token(symbol),
             directives=Directives.DECLARED,
             ast_node=declare,
         )
@@ -163,12 +163,12 @@ def definitions_from_ast_node(node: AstNode) -> list[Definition]:
         Term: definitions_from_term,
     }
 
-    extractor = extractor_map.get(type(node), lambda *args, **kwargs: [])  # type: ignore
+    extractor = extractor_map.get(type(node), lambda *args, **kwargs: [])
     return extractor(node)
 
 
 def references_from_declare(
-    declare: Declare, ast_node: Optional[AstNode] = None
+    declare: Declare, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = declare
@@ -181,7 +181,7 @@ def references_from_declare(
 
 
 def references_from_ignore(
-    ignore: Ignore, ast_node: Optional[AstNode] = None
+    ignore: Ignore, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = ignore
@@ -194,7 +194,7 @@ def references_from_ignore(
 
 
 def references_from_import(
-    import_: Import, ast_node: Optional[AstNode] = None
+    import_: Import, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = import_
@@ -214,7 +214,7 @@ def references_from_import(
 
 
 def references_from_override(
-    override: Override, ast_node: Optional[AstNode] = None
+    override: Override, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = override
@@ -223,7 +223,7 @@ def references_from_override(
 
 
 def references_from_extend(
-    extend: Extend, ast_node: Optional[AstNode] = None
+    extend: Extend, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = extend
@@ -232,7 +232,7 @@ def references_from_extend(
 
 
 def references_from_template_usage(
-    template_usage: TemplateUsage, ast_node: Optional[AstNode] = None
+    template_usage: TemplateUsage, ast_node: AstNode | None = None
 ) -> list[Reference]:
     return [
         *references_from_ast_node(template_usage.rule, ast_node=ast_node),
@@ -249,7 +249,7 @@ def references_from_template_usage(
 
 
 def references_from_maybe(
-    maybe: Maybe, ast_node: Optional[AstNode] = None
+    maybe: Maybe, ast_node: AstNode | None = None
 ) -> list[Reference]:
     return [
         reference
@@ -259,7 +259,7 @@ def references_from_maybe(
 
 
 def references_from_expr(
-    expr: Expr, ast_node: Optional[AstNode] = None
+    expr: Expr, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if isinstance(expr.atom, (AstNode, Token)):
         return references_from_ast_node(expr.atom, ast_node=ast_node)
@@ -268,7 +268,7 @@ def references_from_expr(
 
 
 def references_from_expansion(
-    expansion: Expansion, ast_node: Optional[AstNode] = None
+    expansion: Expansion, ast_node: AstNode | None = None
 ) -> list[Reference]:
     return [
         *[
@@ -285,7 +285,7 @@ def references_from_expansion(
 
 
 def references_from_term(
-    term: Term, ast_node: Optional[AstNode] = None
+    term: Term, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = term
@@ -300,7 +300,7 @@ def references_from_term(
 
 
 def references_from_rule(
-    rule: Rule, ast_node: Optional[AstNode] = None
+    rule: Rule, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = rule
@@ -321,7 +321,7 @@ def references_from_rule(
 
 
 def references_from_ast_node(
-    node: AstNode | Token, ast_node: Optional[AstNode] = None
+    node: AstNode | Token, ast_node: AstNode | None = None
 ) -> list[Reference]:
     if isinstance(node, Token) and node.type in {"RULE", "TERMINAL"}:
         return [Reference.from_token(node, ast_node=ast_node)]
@@ -340,6 +340,6 @@ def references_from_ast_node(
         Rule: references_from_rule,
     }
 
-    extractor = extractor_map.get(type(node), lambda *args, **kwargs: [])  # type: ignore
+    extractor = extractor_map.get(type(node), lambda *args, **kwargs: [])
 
     return extractor(node, ast_node=ast_node)

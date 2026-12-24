@@ -1,5 +1,5 @@
 import logging
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 from lsprotocol.types import (
     TEXT_DOCUMENT_COMPLETION,
@@ -53,11 +53,11 @@ class LarkLanguageServer(LanguageServer):
             __version__,
             text_document_sync_kind=TextDocumentSyncKind.Full,
         )
-        self.documents: Dict[str, LarkDocument] = {}
+        self.documents: dict[str, LarkDocument] = {}
         self._setup_features()
 
     @property
-    def _features_map(self) -> Dict[str, Callable]:
+    def _features_map(self) -> dict[str, Callable]:
         """Return a mapping of LSP features to their handlers."""
         return {
             TEXT_DOCUMENT_DID_OPEN: self.did_open_handler(),
@@ -133,8 +133,8 @@ class LarkLanguageServer(LanguageServer):
 
         return _completion
 
-    def hover_handler(self) -> Callable[[HoverParams], Optional[Hover]]:
-        def _hover(params: HoverParams) -> Optional[Hover]:
+    def hover_handler(self) -> Callable[[HoverParams], Hover | None]:
+        def _hover(params: HoverParams) -> Hover | None:
             """Provide hover information."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -148,10 +148,10 @@ class LarkLanguageServer(LanguageServer):
 
     def definition_handler(
         self,
-    ) -> Callable[[TextDocumentPositionParams], Optional[Location]]:
+    ) -> Callable[[TextDocumentPositionParams], Location | None]:
         def _definition(
             params: TextDocumentPositionParams,
-        ) -> Optional[Location]:
+        ) -> Location | None:
             """Go to definition."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -172,8 +172,8 @@ class LarkLanguageServer(LanguageServer):
 
         return _definition
 
-    def references_handler(self) -> Callable[[ReferenceParams], List[Location]]:
-        def _references(params: ReferenceParams) -> List[Location]:
+    def references_handler(self) -> Callable[[ReferenceParams], list[Location]]:
+        def _references(params: ReferenceParams) -> list[Location]:
             """Find references."""
             uri = params.text_document.uri
             if uri not in self.documents:
@@ -204,10 +204,10 @@ class LarkLanguageServer(LanguageServer):
 
     def document_symbol_handler(
         self,
-    ) -> Callable[[DocumentSymbolParams], List[DocumentSymbol]]:
+    ) -> Callable[[DocumentSymbolParams], list[DocumentSymbol]]:
         def _document_symbol(
             params: DocumentSymbolParams,
-        ) -> List[DocumentSymbol]:
+        ) -> list[DocumentSymbol]:
             """Provide document symbols for outline view."""
             uri = params.text_document.uri
             if uri not in self.documents:

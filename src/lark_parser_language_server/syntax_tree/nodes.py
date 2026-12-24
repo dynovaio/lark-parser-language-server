@@ -7,20 +7,17 @@ from lark.tree import Meta
 logger = logging.getLogger(__name__)
 
 
-def _meta_repr(self) -> str:
-    if self.empty:
+def _meta_repr(meta: Meta) -> str:
+    if meta.empty:
         return "Meta(empty=True)"
 
     return (
         "Meta("
-        f"line={self.line}, "
-        f"column={self.column}, "
-        f"end_line={self.end_line}, "
-        f"end_column={self.end_column})"
+        f"line={meta.line}, "
+        f"column={meta.column}, "
+        f"end_line={meta.end_line}, "
+        f"end_column={meta.end_column})"
     )
-
-
-Meta.__repr__ = _meta_repr
 
 
 class BaseAstNode(ast_utils.Ast, ast_utils.AsList):
@@ -40,7 +37,7 @@ class AstNode(BaseAstNode):
         self.__post_init__()
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)})"
 
 
 class Range(AstNode):
@@ -52,7 +49,7 @@ class Range(AstNode):
         self.end = str(self._tree.children[1])
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta!r}, start={self.start!r}, end={self.end!r})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, start={self.start!r}, end={self.end!r})"
 
 
 class TemplateUsage(AstNode):
@@ -67,7 +64,7 @@ class TemplateUsage(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"rule={self.rule!r}, "
             f"arguments={self.arguments!r})"
         )
@@ -83,19 +80,19 @@ class Maybe(AstNode):
         ]
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta!r}, expansions={self.expansions!r})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, expansions={self.expansions!r})"
 
 
 class Expansion(AstNode):
     expressions: list["Expr"]
-    alias: Optional[Token] = None
+    alias: Token | None = None
 
     def __post_init__(self):
         self.expressions = cast(list[Expr], self._tree.children)
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"expressions={self.expressions!r}, "
             f"alias={self.alias!r})"
         )
@@ -107,7 +104,7 @@ class Expansion(AstNode):
 
 class Alias(AstNode):
     expansion: Expansion
-    name: Optional[Token] = None
+    name: Token | None = None
 
     def __post_init__(self):
         self.expansion = cast(Expansion, self._tree.children[0])
@@ -122,7 +119,7 @@ class Alias(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"name={self.name!r}, "
             f"expansion={self.expansion!r})"
         )
@@ -130,7 +127,7 @@ class Alias(AstNode):
 
 class Expr(AstNode):
     atom: str | Token | list[Expansion] | Maybe | TemplateUsage | Range
-    operators: Optional[list[Token]] = None
+    operators: list[Token] | None = None
 
     def __post_init__(self):
         self.atom = cast(
@@ -141,7 +138,7 @@ class Expr(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"atom={self.atom!r}, "
             f"operators={self.operators!r})"
         )
@@ -170,7 +167,7 @@ class Term(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"modifiers={self.modifiers!r}, "
             f"name={self.name!r}, "
             f"priority={self.priority!r}, "
@@ -199,7 +196,7 @@ class Rule(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"modifiers={self.modifiers!r}, "
             f"name={self.name!r}, "
             f"parameters={self.parameters!r}, "
@@ -215,15 +212,13 @@ class Declare(AstNode):
         self.symbols = cast(list[Token], self._tree.children)
 
     def __repr__(self) -> str:
-        return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, symbols={self.symbols!r})"
-        )
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, symbols={self.symbols!r})"
 
 
 class Import(AstNode):
     path: str
     symbols: list[Token]
-    alias: Optional[Token] = None
+    alias: Token | None = None
 
     def __post_init__(self):
         if len(self._tree.children) == 1:
@@ -242,7 +237,7 @@ class Import(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"path={self.path!r}, "
             f"symbols={self.symbols!r}, "
             f"alias={self.alias!r})"
@@ -256,7 +251,7 @@ class Override(AstNode):
         self.definition = cast(Rule | Term, self._tree.children[0])
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta!r}, definition={self.definition!r})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, definition={self.definition!r})"
 
 
 class Extend(AstNode):
@@ -266,7 +261,7 @@ class Extend(AstNode):
         self.definition = cast(Rule | Term, self._tree.children[0])
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta!r}, definition={self.definition!r})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, definition={self.definition!r})"
 
 
 class Comment(AstNode):
@@ -280,9 +275,7 @@ class Comment(AstNode):
         )
 
     def __repr__(self) -> str:
-        return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, content={self.content!r})"
-        )
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, content={self.content!r})"
 
 
 class Ignore(AstNode):
@@ -299,7 +292,7 @@ class Ignore(AstNode):
 
     def __repr__(self) -> str:
         return (
-            f"{self.__class__.__name__}(meta={self.meta!r}, "
+            f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"expansions={self.expansions!r})"
         )
 
@@ -313,7 +306,7 @@ class Ast(AstNode):
         ]
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(meta={self.meta!r}, statements={self.statements!r})"
+        return f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, statements={self.statements!r})"
 
     def __getitem__(self, index: int) -> AstNode:
         return self.statements[index]

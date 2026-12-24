@@ -13,10 +13,10 @@ from lsprotocol.types import (
     Location,
     MarkupContent,
     MarkupKind,
+    SymbolKind,
 )
 from lsprotocol.types import Position as LspPosition
 from lsprotocol.types import Range as LspRange
-from lsprotocol.types import SymbolKind
 
 from lark_parser_language_server.formatter import FORMATTER
 from lark_parser_language_server.symbol_table.flags import Directives, Kind, Modifiers
@@ -142,12 +142,12 @@ class Definition:
     selection_range: Range
 
     parent: Optional["Definition"] = None
-    children: Optional[dict[str, list["Definition"]]] = None
+    children: dict[str, list["Definition"]] | None = None
 
     directives: Directives = Directives(0)
     modifiers: Modifiers = Modifiers(0)
 
-    ast_node: Optional[AstNode] = None
+    ast_node: AstNode | None = None
     container: Optional["Definition"] = None
 
     def __post_init__(self):
@@ -190,7 +190,7 @@ class Definition:
 
         detail_predicates = [
             (
-                f"* Imported from `{getattr(self.ast_node, 'path')}`"
+                f"* Imported from `{getattr(self.ast_node, 'path', '')}`"
                 if self.directives & Directives.IMPORTED and self.ast_node
                 else ""
             ),
@@ -247,7 +247,7 @@ class Definition:
             ),
         )
 
-    def to_lsp_hover_info(self, range_: Optional[Range | LspRange] = None) -> Hover:
+    def to_lsp_hover_info(self, range_: Range | LspRange | None = None) -> Hover:
         if range_ is None:
             range_ = self.range
 
@@ -274,13 +274,11 @@ class Reference:
     name: str
     position: Position
     range: Range
-    kind: Optional[Kind] = None
-    ast_node: Optional[AstNode] = None
+    kind: Kind | None = None
+    ast_node: AstNode | None = None
 
     @classmethod
-    def from_token(
-        cls, token: Token, ast_node: Optional[AstNode] = None
-    ) -> "Reference":
+    def from_token(cls, token: Token, ast_node: AstNode | None = None) -> "Reference":
         return cls(
             name=str(token),
             position=Position.from_token(token),

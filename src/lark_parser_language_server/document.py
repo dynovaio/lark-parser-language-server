@@ -1,6 +1,6 @@
 import logging
 import traceback
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from lark import Lark, Tree
@@ -32,10 +32,10 @@ class LarkDocument:
     source: str
     lines: list[str]
     _symbol_table: SymbolTable
-    _parsed_tree: Optional[Tree]
-    _references: Dict[str, List[Reference]]
-    _diagnostics: List[Diagnostic]
-    _ast: Optional[Ast]
+    _parsed_tree: Tree | None
+    _references: dict[str, list[Reference]]
+    _diagnostics: list[Diagnostic]
+    _ast: Ast | None
 
     def __init__(self, uri: str, source: str) -> None:
         self.uri = uri
@@ -82,7 +82,7 @@ class LarkDocument:
             to_fs_path(self.uri) if urlparse(self.uri).scheme == "file" else None
         )
 
-        kwargs: Dict[str, str] = {}
+        kwargs: dict[str, str] = {}
 
         if source_path is not None:
             kwargs["source_path"] = source_path
@@ -145,8 +145,8 @@ class LarkDocument:
     def _add_diagnostic(
         self,
         error: Exception,
-        severity: Optional[DiagnosticSeverity] = DiagnosticSeverity.Error,
-        message: Optional[str] = None,
+        severity: DiagnosticSeverity | None = DiagnosticSeverity.Error,
+        message: str | None = None,
     ) -> None:
         """Add a diagnostic to the list."""
         # Ensure line and column are within bounds
@@ -176,13 +176,13 @@ class LarkDocument:
         )
         self._diagnostics.append(diagnostic)
 
-    def get_diagnostics(self) -> List[Diagnostic]:
+    def get_diagnostics(self) -> list[Diagnostic]:
         """Get all diagnostics for this document."""
         return self._diagnostics
 
     def get_symbol_at_position(
         self, line: int, column: int
-    ) -> Optional[Tuple[str, int, int]]:
+    ) -> tuple[str, int, int] | None:
         """Get the symbol at the given position."""
         if line >= len(self.lines):
             return None
@@ -209,13 +209,13 @@ class LarkDocument:
 
         return (line_text[start:end], start, end)
 
-    def get_definition_location(self, symbol_name: str) -> Optional[Location]:
+    def get_definition_location(self, symbol_name: str) -> Location | None:
         """Get the definition location of a symbol."""
         definition = self._symbol_table.get_definition(symbol_name)
 
         return definition.to_lsp_location(uri=self.uri) if definition else None
 
-    def get_references(self, symbol_name: str) -> List[Location]:
+    def get_references(self, symbol_name: str) -> list[Location]:
         """Get all reference locations of a symbol."""
         if symbol_name not in self._references:
             return []
@@ -225,7 +225,7 @@ class LarkDocument:
             for reference in self._references[symbol_name]
         ]
 
-    def get_document_symbols(self) -> List[DocumentSymbol]:
+    def get_document_symbols(self) -> list[DocumentSymbol]:
         """Get document symbols for outline view."""
         return [
             definition.to_lsp_document_symbol()
@@ -235,7 +235,7 @@ class LarkDocument:
 
     def get_completions(  # pylint: disable=unused-argument
         self, line: int, col: int
-    ) -> List[CompletionItem]:
+    ) -> list[CompletionItem]:
         """Get completion suggestions at the given position."""
         completions = [
             definition.to_lsp_completion_item()
@@ -250,7 +250,7 @@ class LarkDocument:
 
         return completions
 
-    def get_hover_info(self, line: int, column: int) -> Optional[Hover]:
+    def get_hover_info(self, line: int, column: int) -> Hover | None:
         """Get hover information for the symbol at the given position."""
         symbol_info = self.get_symbol_at_position(line, column)
 
@@ -273,9 +273,7 @@ class LarkDocument:
             )
         )
 
-    def format(
-        self, options: FormattingOptions
-    ) -> TextEdit:  # pylint: disable=unused-argument
+    def format(self, options: FormattingOptions) -> TextEdit:  # pylint: disable=unused-argument
         """Format the document according to the given options."""
         if self._ast:
             # {"tabSize":4,"insertSpaces":true,"trimTrailingWhitespace":true,"trimFinalNewlines":true,"insertFinalNewline":true}

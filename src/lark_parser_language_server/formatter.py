@@ -1,4 +1,5 @@
-from typing import Any, Callable, cast
+from collections.abc import Callable
+from typing import Any, cast
 
 from lark import Token
 
@@ -125,7 +126,7 @@ def _format_override(  # pylint: disable=unused-argument
     indent: str = DEFAULT_INDENT,
     level: int = 1,
 ) -> str:
-    return f"%extend {_format_ast_node(override.definition)}".strip()
+    return f"%override {_format_ast_node(override.definition)}".strip()
 
 
 def _format_range(  # pylint: disable=unused-argument

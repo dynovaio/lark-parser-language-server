@@ -21,8 +21,8 @@ class SymbolTable:
     definitions: dict[str, list[Definition]]
     references: dict[str, list[Reference]]
 
-    definition_errors: list[tuple[Exception, Optional[Definition]]]
-    reference_errors: list[tuple[Exception, Optional[Reference], Optional[Definition]]]
+    definition_errors: list[tuple[Exception, Definition | None]]
+    reference_errors: list[tuple[Exception, Reference | None, Definition | None]]
 
     _all_references: list[Reference]
     _all_definitions: list[Definition]
@@ -37,7 +37,7 @@ class SymbolTable:
         self._all_references = []
         self._all_definitions = []
 
-    def __getitem__(self, name: str) -> Optional[list[Definition]]:
+    def __getitem__(self, name: str) -> list[Definition] | None:
         return self.definitions.get(name)
 
     def __contains__(self, name: str) -> bool:
@@ -52,7 +52,7 @@ class SymbolTable:
     def _register_definition_error(
         self,
         error: Exception,
-        definition: Optional[Definition] = None,
+        definition: Definition | None = None,
     ) -> None:
         self.definition_errors.append((error, definition))
 
@@ -65,8 +65,8 @@ class SymbolTable:
     def _register_reference_error(
         self,
         error: Exception,
-        reference: Optional[Reference] = None,
-        definition: Optional[Definition] = None,
+        reference: Reference | None = None,
+        definition: Definition | None = None,
     ) -> None:
         self.reference_errors.append((error, reference, definition))
 
@@ -106,7 +106,7 @@ class SymbolTable:
 
         return self._all_definitions
 
-    def get_definition(self, name: str) -> Optional[Definition]:
+    def get_definition(self, name: str) -> Definition | None:
         definitions = self.definitions.get(name)
 
         if definitions:

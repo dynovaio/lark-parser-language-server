@@ -1,4 +1,5 @@
-from typing import Callable, Optional
+from collections.abc import Callable
+from typing import Optional
 
 from lark_parser_language_server.symbol_table.errors import (
     DefinitionNotFoundError,
@@ -13,12 +14,12 @@ from lark_parser_language_server.syntax_tree.nodes import Import, Rule
 def validate_single_definition(
     name: str,
     definitions: list[Definition],
-    error_handler: Optional[Callable[[Exception, Optional[Definition]], None]] = None,
+    error_handler: Callable[[Exception, Definition | None], None] | None = None,
 ) -> None:
     if len(definitions) == 1:
         return
 
-    error: Optional[Exception] = None
+    error: Exception | None = None
 
     if len(definitions) < 1:
         error = DefinitionNotFoundError(f"No definitions found with name '{name}'.")
@@ -43,7 +44,7 @@ def validate_single_definition(
 def validate_shadowed_definition(
     definition: Definition,
     definitions: dict[str, list[Definition]],
-    error_handler: Optional[Callable[[Exception, Optional[Definition]], None]] = None,
+    error_handler: Callable[[Exception, Definition | None], None] | None = None,
 ) -> None:
     if definition.name in definitions:
         error = ShadowedDefinitionError(
@@ -86,9 +87,8 @@ def validate_undefined_reference(
     name: str,
     references: list[Reference],
     definitions: dict[str, list[Definition]],
-    error_handler: Optional[
-        Callable[[Exception, Optional[Reference], Optional[Definition]], None]
-    ] = None,
+    error_handler: Callable[[Exception, Reference | None, Definition | None], None]
+    | None = None,
 ) -> None:
     if name in definitions:
         return
