@@ -76,13 +76,17 @@ maybe: _LBRA expansions _RBRA
 
 range: STRING _DOTDOT STRING
 
-template_usage: nonterminal _LBRACE _template_args _RBRACE
+template_usage: symbol _LBRACE _template_args _RBRACE
 
 _template_args: value
     | _template_args _COMMA value
 
-term: TERMINAL _COLON expansions
-    | TERMINAL _DOT NUMBER _COLON expansions
+token_params: [_LBRACE _token_params _RBRACE]
+
+_token_params: TERMINAL
+    | _token_params _COMMA TERMINAL
+
+term: TERMINAL token_params priority _COLON expansions
 
 override: _OVERRIDE rule
     | _OVERRIDE term
@@ -139,12 +143,12 @@ RULE_MODIFIERS: /(!|![?]?|[?]!?)(?=[_a-z])/
 RULE: /_?[a-z][_a-z0-9]*/
 TERMINAL: /_?[A-Z][_A-Z0-9]*/
 STRING: /"(?:[^"\n\\]|\\.)*"i?/
-REGEXP: /\/(?!\/)(\\\/|\\\\|[^\/\n])*\/[imslux]*/
+REGEXP: /\/(?!\/)(\\\/|\\\\|[^\/])*?\/[imslux]*/
 _NL: /(\r?\n)+\s*/
 _NL_OR: /(\r?\n)+\s*\|/
 WS: /[ \t]+/
-COMMENT: /(\/\/|#)[^\n]*/
-BACKSLASH: /\\[ ]*\n/
+COMMENT: /(\/\/|#)[^\r\n]*/
+BACKSLASH: /\\[ ]*\r?\n/
 _TO: "->"
 _IGNORE: /%ignore/
 _OVERRIDE: /%override/

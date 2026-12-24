@@ -26,6 +26,10 @@ class AstBuilder(Transformer):
         items = tree.children
         return items if items else None
 
+    def token_params(self, tree):
+        items = tree.children
+        return items if items else None
+
     def priority(self, tree):
         items = tree.children
         return (

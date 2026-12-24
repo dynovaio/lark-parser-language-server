@@ -73,6 +73,13 @@ class TestAstBuilder:
         result = builder.template_params(tree)
         assert result is None
 
+    def test_ast_builder_token_params(self):
+        """Test token_params method with items and empty tree."""
+        builder = AstBuilder()
+        item1 = Mock()
+        assert builder.token_params(Tree("token_params", [item1])) == [item1]
+        assert builder.token_params(Tree("token_params", [])) is None
+
     def test_ast_builder_priority_with_value(self):
         """Test priority method with numeric value."""
         builder = AstBuilder()

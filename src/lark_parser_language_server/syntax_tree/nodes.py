@@ -1,5 +1,5 @@
 import logging
-from typing import Optional, cast
+from typing import cast
 
 from lark import Token, Tree, ast_utils
 from lark.tree import Meta
@@ -130,10 +130,17 @@ class Expr(AstNode):
     operators: list[Token] | None = None
 
     def __post_init__(self):
-        self.atom = cast(
-            str | Token | list[Expansion] | Maybe | TemplateUsage | Range,
-            self._tree.children[0],
-        )
+        raw_atom = self._tree.children[0]
+        if isinstance(raw_atom, list):
+            self.atom = [
+                item.to_expansion() if isinstance(item, Alias) else item
+                for item in cast(list[Expansion | Alias], raw_atom)
+            ]
+        else:
+            self.atom = cast(
+                str | Token | Maybe | TemplateUsage | Range,
+                raw_atom,
+            )
         self.operators = cast(list[Token], self._tree.children[1:])
 
     def __repr__(self) -> str:
@@ -147,15 +154,24 @@ class Expr(AstNode):
 class Term(AstNode):
     modifiers: list[str]
     name: Token
+    parameters: list[Token]
     priority: int = 0
     expansions: list[Expansion]
 
     def __post_init__(self):
         self.modifiers = []
         self.name = cast(Token, self._tree.children[0])
+        self.parameters = []
 
-        if len(self._tree.children) == 3:
-            self.priority = cast(int, self._tree.children[1] or 0)
+        if len(self._tree.children) == 4:
+            self.parameters = cast(list[Token], self._tree.children[1]) or []
+            self.priority = cast(int, self._tree.children[2] or 0)
+        elif len(self._tree.children) == 3:
+            second = self._tree.children[1]
+            if isinstance(second, list):
+                self.parameters = cast(list[Token], second)
+            else:
+                self.priority = cast(int, second or 0)
 
         self.expansions = [
             item.to_expansion() if isinstance(item, Alias) else item
@@ -170,6 +186,7 @@ class Term(AstNode):
             f"{self.__class__.__name__}(meta={_meta_repr(self.meta)}, "
             f"modifiers={self.modifiers!r}, "
             f"name={self.name!r}, "
+            f"parameters={self.parameters!r}, "
             f"priority={self.priority!r}, "
             f"expansions={self.expansions!r})"
         )
