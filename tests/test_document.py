@@ -325,8 +325,8 @@ class TestLarkDocument:
         hover = doc.get_hover_info(1000, 1000)
         assert hover is None
 
-    def test_format_with_ast(self):
-        """Test formatting with valid AST."""
+    def test_format_with_valid_grammar(self):
+        """Test formatting with valid grammar returns list[TextEdit]."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
         options = FormattingOptions(
@@ -334,41 +334,36 @@ class TestLarkDocument:
         )
         result = doc.format(options)
 
-        assert hasattr(result, "new_text")
-        assert hasattr(result, "range")
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
+        assert len(result) == 1
+        assert isinstance(result[0].new_text, str)
 
-    def test_format_without_ast(self):
-        """Test formatting without AST."""
-        doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
-        doc._ast = None  # Force no AST
+    def test_format_invalid_grammar_returns_empty_list(self):
+        """Test formatting returns [] when source cannot be parsed."""
+        doc = LarkDocument("file:///test.lark", "start: @@@\n")
 
         options = FormattingOptions(
             tab_size=2, insert_spaces=False, insert_final_newline=False
         )
         result = doc.format(options)
 
-        # Should return original source
-        assert result.new_text == doc.source
-        assert hasattr(result, "range")
+        assert result == []
 
     def test_format_options_variations(self):
         """Test formatting with different options."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
-        # Test with tabs
         options = FormattingOptions(
             tab_size=4, insert_spaces=False, insert_final_newline=True
         )
         result = doc.format(options)
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
 
-        # Test without final newline
         options = FormattingOptions(
             tab_size=2, insert_spaces=True, insert_final_newline=False
         )
         result = doc.format(options)
-        assert isinstance(result.new_text, str)
+        assert isinstance(result, list)
 
 
 class TestLarkDocumentErrorHandling:
@@ -587,16 +582,14 @@ class TestLarkDocumentIntegration:
         """Test that formatting preserves document functionality."""
         doc = LarkDocument("file:///test.lark", SIMPLE_GRAMMAR)
 
-        # Format the document
         options = FormattingOptions(
             tab_size=4, insert_spaces=True, insert_final_newline=True
         )
-        formatted = doc.format(options)
+        edits = doc.format(options)
+        assert len(edits) == 1
 
-        # Create new document with formatted content
-        new_doc = LarkDocument("file:///test_formatted.lark", formatted.new_text)
+        new_doc = LarkDocument("file:///test_formatted.lark", edits[0].new_text)
 
-        # Should still be functional
         assert new_doc._parsed_tree is not None
         new_diagnostics = new_doc.get_diagnostics()
         new_symbols = new_doc.get_document_symbols()

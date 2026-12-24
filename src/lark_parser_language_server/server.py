@@ -10,6 +10,7 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_DOCUMENT_SYMBOL,
     TEXT_DOCUMENT_FORMATTING,
     TEXT_DOCUMENT_HOVER,
+    TEXT_DOCUMENT_RANGE_FORMATTING,
     TEXT_DOCUMENT_REFERENCES,
     CompletionList,
     CompletionParams,
@@ -17,13 +18,12 @@ from lsprotocol.types import (
     DidCloseTextDocumentParams,
     DidOpenTextDocumentParams,
     DocumentFormattingParams,
+    DocumentRangeFormattingParams,
     DocumentSymbol,
     DocumentSymbolParams,
     Hover,
     HoverParams,
     Location,
-    Position,
-    Range,
     ReferenceParams,
     TextDocumentPositionParams,
     TextDocumentSyncKind,
@@ -69,6 +69,7 @@ class LarkLanguageServer(LanguageServer):
             TEXT_DOCUMENT_REFERENCES: self.references_handler(),
             TEXT_DOCUMENT_DOCUMENT_SYMBOL: self.document_symbol_handler(),
             TEXT_DOCUMENT_FORMATTING: self.document_formatting_handler(),
+            TEXT_DOCUMENT_RANGE_FORMATTING: self.document_range_formatting_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -221,24 +222,32 @@ class LarkLanguageServer(LanguageServer):
     def document_formatting_handler(
         self,
     ) -> Callable[[DocumentFormattingParams], list[TextEdit]]:
-
         def _document_formatting(
             params: DocumentFormattingParams,
         ) -> list[TextEdit]:
             """Format the document."""
             uri = params.text_document.uri
             if uri not in self.documents:
-                return [
-                    TextEdit(
-                        range=Range(
-                            start=Position(line=0, character=0),
-                            end=Position(line=0, character=0),
-                        ),
-                        new_text="",
-                    )
-                ]
+                return []
 
-            document = self.documents[uri]
-            return [document.format(options=params.options)]
+            return self.documents[uri].format(options=params.options)
 
         return _document_formatting
+
+    def document_range_formatting_handler(
+        self,
+    ) -> Callable[[DocumentRangeFormattingParams], list[TextEdit]]:
+        def _document_range_formatting(
+            params: DocumentRangeFormattingParams,
+        ) -> list[TextEdit]:
+            """Format a selected range of the document."""
+            uri = params.text_document.uri
+            if uri not in self.documents:
+                return []
+
+            return self.documents[uri].format_range(
+                range_=params.range,
+                options=params.options,
+            )
+
+        return _document_range_formatting

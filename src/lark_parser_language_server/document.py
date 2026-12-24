@@ -1,9 +1,16 @@
 import logging
 import traceback
 from collections.abc import Callable
+from pathlib import Path
 from urllib.parse import urlparse
 
 from lark import Lark, Tree
+from lark_parser_formatter import (
+    FormatterConfig,
+    FormatterError,
+    compute_range_edit,
+    format_text,
+)
 from lsprotocol.types import (
     CompletionItem,
     Diagnostic,
@@ -18,7 +25,6 @@ from lsprotocol.types import (
 )
 from pygls.uris import to_fs_path
 
-from lark_parser_language_server.formatter import FORMATTER
 from lark_parser_language_server.parser import PARSER
 from lark_parser_language_server.symbol_table import SymbolTable
 from lark_parser_language_server.symbol_table.symbol import KEYWORDS, Reference
@@ -31,6 +37,7 @@ class LarkDocument:
     uri: str
     source: str
     lines: list[str]
+    _source_path: Path | None
     _symbol_table: SymbolTable
     _parsed_tree: Tree | None
     _references: dict[str, list[Reference]]
@@ -41,12 +48,19 @@ class LarkDocument:
         self.uri = uri
         self.source = source
         self.lines = source.splitlines()
+        self._source_path = self._resolve_source_path()
         self._symbol_table = SymbolTable()
         self._parsed_tree = None
         self._references = {}
         self._diagnostics = []
         self._ast = None
         self._analyze()
+
+    def _resolve_source_path(self) -> Path | None:
+        if urlparse(self.uri).scheme != "file":
+            return None
+        fs_path = to_fs_path(self.uri)
+        return Path(fs_path) if fs_path is not None else None
 
     def _analyze(self) -> None:
         try:
@@ -78,14 +92,10 @@ class LarkDocument:
         return _on_parse_error
 
     def _load_document_grammar(self) -> None:
-        source_path = (
-            to_fs_path(self.uri) if urlparse(self.uri).scheme == "file" else None
-        )
-
         kwargs: dict[str, str] = {}
 
-        if source_path is not None:
-            kwargs["source_path"] = source_path
+        if self._source_path is not None:
+            kwargs["source_path"] = str(self._source_path)
         else:
             logger.warning(
                 "Could not resolve filesystem path for document %s. "
@@ -118,7 +128,7 @@ class LarkDocument:
     def _collect_definitions(self) -> None:
         """Extract rules, terminals, and imports from the source."""
         if self._ast:
-            self._symbol_table.collect_definitions(self._ast)
+            self._symbol_table.collect_definitions(self._ast, lines=self.lines)
 
     def _validate_definitions(self) -> None:
         self._symbol_table.validate_definitions()
@@ -273,41 +283,93 @@ class LarkDocument:
             )
         )
 
-    def format(self, options: FormattingOptions) -> TextEdit:  # pylint: disable=unused-argument
-        """Format the document according to the given options."""
-        if self._ast:
-            # {"tabSize":4,"insertSpaces":true,"trimTrailingWhitespace":true,"trimFinalNewlines":true,"insertFinalNewline":true}
-            tab_size = options.tab_size
-            insert_spaces = options.insert_spaces
-            insert_final_newline = options.insert_final_newline
+    def _get_formatter_config(self, options: FormattingOptions) -> FormatterConfig:
+        """Discover project formatter config and apply LSP editor options."""
+        return FormatterConfig.discover(self._source_path).with_lsp_options(
+            tab_size=options.tab_size,
+            insert_spaces=options.insert_spaces,
+        )
 
-            indent = " " * tab_size if insert_spaces else "\t"
+    def format(self, options: FormattingOptions) -> list[TextEdit]:
+        """Format the full document using lark-parser-formatter."""
+        if not self.source:
+            return []
 
-            new_text = FORMATTER.format(self._ast, indent=indent) + (
-                "\n" if insert_final_newline else ""
-            )
+        config = self._get_formatter_config(options)
+        try:
+            new_text = format_text(self.source, config)
+        except FormatterError:
+            return []
 
-            lines = new_text.split("\n")
+        if options.insert_final_newline is False:
+            new_text = new_text.rstrip("\n")
 
-            range_ = Range(
-                start=Position(
-                    line=0,
-                    character=0,
-                ),
-                end=Position(
-                    line=len(lines),
-                    character=len(lines[-1]),
-                ),
-            )
-            return TextEdit(
-                new_text=new_text,
-                range=range_,
-            )
+        if new_text == self.source:
+            return []
 
-        return TextEdit(
-            new_text=self.source,
-            range=Range(
-                start=Position(line=0, character=0),
-                end=Position(line=len(self.source.split("\n")) + 1, character=0),
+        source_lines = self.source.split("\n")
+        full_range = Range(
+            start=Position(line=0, character=0),
+            end=Position(
+                line=len(source_lines) - 1,
+                character=len(source_lines[-1]),
             ),
         )
+        return [TextEdit(range=full_range, new_text=new_text)]
+
+    def format_range(
+        self,
+        range_: Range,
+        options: FormattingOptions,
+    ) -> list[TextEdit]:
+        """Format only the top-level items overlapping ``range_``."""
+        if not self.source:
+            return []
+
+        start_line = max(1, range_.start.line + 1)
+        if range_.end.line > range_.start.line and range_.end.character == 0:
+            end_line = range_.end.line
+        else:
+            end_line = range_.end.line + 1
+        end_line = max(start_line, end_line)
+
+        config = self._get_formatter_config(options)
+        try:
+            edit = compute_range_edit(self.source, start_line, end_line, config)
+        except FormatterError:
+            return []
+
+        if edit is None:
+            return []
+
+        source_lines = self.source.split("\n")
+        start_idx = edit.start_line - 1
+
+        if edit.end_line < len(source_lines):
+            end_pos = Position(line=edit.end_line, character=0)
+            new_text = edit.new_text
+            original_slice = "".join(
+                f"{line}\n" for line in source_lines[start_idx : edit.end_line]
+            )
+        else:
+            last_idx = len(source_lines) - 1
+            end_pos = Position(line=last_idx, character=len(source_lines[last_idx]))
+            new_text = (
+                edit.new_text.rstrip("\n")
+                if options.insert_final_newline is False
+                else edit.new_text
+            )
+            original_slice = "\n".join(source_lines[start_idx:])
+
+        if new_text == original_slice:
+            return []
+
+        return [
+            TextEdit(
+                range=Range(
+                    start=Position(line=start_idx, character=0),
+                    end=end_pos,
+                ),
+                new_text=new_text,
+            )
+        ]

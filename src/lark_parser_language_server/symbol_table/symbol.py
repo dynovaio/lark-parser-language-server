@@ -1,10 +1,10 @@
 import logging
 from dataclasses import dataclass
 from textwrap import dedent
-from typing import Optional
 
 from lark import Token, Tree
 from lark.tree import Meta
+from lark_parser_formatter import FormatterConfig, FormatterError, format_text
 from lsprotocol.types import (
     CompletionItem,
     CompletionItemKind,
@@ -18,11 +18,29 @@ from lsprotocol.types import (
 from lsprotocol.types import Position as LspPosition
 from lsprotocol.types import Range as LspRange
 
-from lark_parser_language_server.formatter import FORMATTER
 from lark_parser_language_server.symbol_table.flags import Directives, Kind, Modifiers
 from lark_parser_language_server.syntax_tree.nodes import AstNode
 
 logger = logging.getLogger(__name__)
+
+_HOVER_FORMAT_CONFIG = FormatterConfig(
+    align_colons="none",
+    align_labels=True,
+    group_imports=False,
+    collapse_imports=False,
+    group_ignores=False,
+)
+
+
+def _format_hover_snippet(source_text: str) -> str:
+    """Format a definition's source snippet for hover Markdown display."""
+    snippet = dedent(source_text).strip()
+    if not snippet:
+        return "No definition available."
+    try:
+        return format_text(snippet, _HOVER_FORMAT_CONFIG).strip()
+    except FormatterError:
+        return snippet
 
 
 @dataclass
@@ -127,6 +145,20 @@ class Range:
 
         raise TypeError(f"Unsupported type for containment check: {type(other)}")
 
+    def extract_text(self, lines: list[str]) -> str:
+        """Extract the source text covered by this range from document lines."""
+        if not lines or self.start.line < 0 or self.start.line >= len(lines):
+            return ""
+        if self.start.line == self.end.line:
+            return lines[self.start.line][self.start.column : self.end.column]
+
+        end_line = min(self.end.line, len(lines) - 1)
+        chunks = [lines[self.start.line][self.start.column :]]
+        chunks.extend(lines[self.start.line + 1 : end_line])
+        if self.end.line < len(lines):
+            chunks.append(lines[self.end.line][: self.end.column])
+        return "\n".join(chunks)
+
     def to_lsp_range(self) -> LspRange:
         return LspRange(
             start=self.start.to_lsp_position(),
@@ -141,14 +173,15 @@ class Definition:
     range: Range
     selection_range: Range
 
-    parent: Optional["Definition"] = None
+    parent: "Definition | None" = None
     children: dict[str, list["Definition"]] | None = None
 
     directives: Directives = Directives(0)
     modifiers: Modifiers = Modifiers(0)
 
     ast_node: AstNode | None = None
-    container: Optional["Definition"] = None
+    container: "Definition | None" = None
+    source_text: str | None = None
 
     def __post_init__(self):
         if self.children is None:
@@ -177,10 +210,10 @@ class Definition:
     def documentation(self) -> str:
         definition = "No definition available."
 
-        if self.ast_node:
-            definition = dedent(
-                "\n".join(["```lark", FORMATTER.format_ast_node(self.ast_node), "```"])
-            ).strip()
+        if self.source_text:
+            formatted = _format_hover_snippet(self.source_text)
+            if formatted != "No definition available.":
+                definition = "\n".join(["```lark", formatted, "```"])
 
         summary = (
             f"Grammar rule: {self.name}"
@@ -205,7 +238,10 @@ class Definition:
         ]
         detail = "\n".join([line for line in detail_predicates if line])
 
-        return "\n\n".join([definition, "---", summary, "---", detail])
+        sections = [definition, "---", summary]
+        if detail:
+            sections.extend(["---", detail])
+        return "\n\n".join(sections)
 
     def append_child(self, child: "Definition") -> None:
         if self.children is None:

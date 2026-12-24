@@ -142,9 +142,20 @@ class SymbolTable:
 
         return self._all_references
 
-    def collect_definitions(self, ast: Ast) -> None:
+    def collect_definitions(self, ast: Ast, lines: list[str] | None = None) -> None:
         for statement in ast.statements:
             for definition in definitions_from_ast_node(statement):
+                if lines is not None and definition.source_text is None:
+                    target_range = (
+                        definition.container.range
+                        if definition.container is not None
+                        else definition.range
+                    )
+                    definition.source_text = target_range.extract_text(lines) or None
+                    for child_defs in (definition.children or {}).values():
+                        for child in child_defs:
+                            if child.source_text is None:
+                                child.source_text = definition.source_text
                 self._register_definition(definition)
 
     def validate_definitions(self):
