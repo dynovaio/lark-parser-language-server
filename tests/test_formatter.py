@@ -153,6 +153,33 @@ class TestDocumentFormatting:
         assert 'short: "a"\n' in result
         assert 'longer_rule: "b"\n' in result
 
+    def test_format_supports_v020_wrap_long_lines_and_reflow_comments(self, tmp_path):
+        """Support wrap_long_lines and reflow_comments introduced in formatter 0.2.0."""
+        config_file = tmp_path / ".lark-formatter.toml"
+        config_file.write_text(
+            "column_limit = 40\nwrap_long_lines = true\nreflow_comments = true\n",
+            encoding="utf-8",
+        )
+        grammar_file = tmp_path / "wrapped.lark"
+        source = (
+            "// This is a very long standalone comment line that should be reflowed nicely across multiple lines.\n"
+            'start: "alpha" "bravo" "charlie" "delta" "echo" "foxtrot"\n'
+        )
+        grammar_file.write_text(source, encoding="utf-8")
+
+        doc = LarkDocument(grammar_file.as_uri(), source)
+        edits = doc.format(FormattingOptions(tab_size=4, insert_spaces=True))
+
+        assert len(edits) == 1
+        result = _apply_edit(source, edits[0])
+        assert "\\\n" in result
+        comment_lines = [line for line in result.splitlines() if line.startswith("//")]
+        assert len(comment_lines) >= 2
+
+        # Formatted output with backslash continuations parses cleanly with 0 diagnostics
+        reloaded = LarkDocument(grammar_file.as_uri(), result)
+        assert reloaded.get_diagnostics() == []
+
 
 class TestDocumentRangeFormatting:
     """Tests for LarkDocument.format_range powered by compute_range_edit."""
