@@ -6,12 +6,11 @@ documentation site (PyPI badges, Codacy badges, GitLab pipeline status).
 """
 
 import re
-import sys
 from pathlib import Path
 
 BADGE_PATTERNS = [
     re.compile(r"pypi:badge:"),
-    re.compile(r"Codacy .* Badge"),
+    re.compile(r"Codacy.*Badge"),
     re.compile(r"Gitlab Pipeline Status"),
 ]
 

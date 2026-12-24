@@ -5,8 +5,8 @@
 [![PyPI - Downloads][badge-pypi-downloads]][repository]
 [![PyPI - License][badge-pypi-license]][repository]
 
-[![Codacy Badge - Code Quality](https://app.codacy.com/project/badge/Grade/32cf38efba474a4ab376b35ddfcf5e61)](https://app.codacy.com/gh/dynovaio/lark-parser-language-server/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
-[![Codacy Badge - Code Coverage](https://app.codacy.com/project/badge/Coverage/32cf38efba474a4ab376b35ddfcf5e61)](https://app.codacy.com/gh/dynovaio/lark-parser-language-server/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
+[![Codacy Badge](https://app.codacy.com/project/badge/Grade/837a4ad462014a46a2643ae6e974cee9)](https://app.codacy.com/gl/softbutterfly/lark-parser-language-server/dashboard?utm_source=gl&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
+[![Codacy Badge](https://app.codacy.com/project/badge/Coverage/837a4ad462014a46a2643ae6e974cee9)](https://app.codacy.com/gl/softbutterfly/lark-parser-language-server/dashboard?utm_source=gl&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
 [![pipeline status](https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/badges/master/pipeline.svg)](https://gitlab.com/softbutterfly/open-source/lark-parser-language-server/-/commits/master)
 
 # Lark Parser Language Server
