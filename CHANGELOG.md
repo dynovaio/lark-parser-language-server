@@ -225,3 +225,33 @@
   * Document symbols
   * Semantic analysis
   * Formatting
+
+## v0.5.0 (2026-12-24)
+
+### Bug Fixes
+
+- resolve semantic validation, reference lookup, and diagnostic bugs
+- **grammar**: support multiline regexes, CRLF continuations, and token params
+- **ci**: restore pages artifacts in SemVer order and preserve MyST templates
+- **docs**: use absolute versions URL and fix version index title
+- **ci**: allow uv external in tox testenv
+- resolve document URI to filesystem path for grammar imports (#2)
+
+### Code Refactoring
+
+- modernize typing, caching, and versioning for Python 3.11+
+
+### Features
+
+- **portal**: add interactive lightbox modal for images and mermaid diagrams
+- **portal**: add myst-dedup-title plugin and simplify MyST docs tasks
+- integrate lark-parser-formatter and add range formatting
+- provide console script for starting the server (#1)
+
+## v0.4.0 (2025-11-03)
+
+## v0.3.0 (2025-10-22)
+
+## v0.2.0 (2025-10-02)
+
+## v0.1.0 (2025-09-30)
