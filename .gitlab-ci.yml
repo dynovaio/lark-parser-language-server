@@ -342,7 +342,29 @@ pages:
         rsync -a --delete _build/html/ "public/${target_dir}/" >/dev/null
       }
 
+      build_historical_tag_docs() {
+        local tag="$1"
+        local target_dir="$2"
+        local version_label="$3"
+        local bak_dir
+        bak_dir=$(mktemp -d)
+        for doc_file in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG.md; do
+          cp "${doc_file}" "${bak_dir}/${doc_file}"
+          git show "${tag}:${doc_file}" > "${doc_file}"
+        done
+        build_docs_target "${target_dir}" "${version_label}"
+        for doc_file in README.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG.md; do
+          cp "${bak_dir}/${doc_file}" "${doc_file}"
+        done
+        rm -rf "${bak_dir}"
+      }
+
       if [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        # Temporary backfill for pre-MyST historical tags v0.1.0..v0.4.0
+        for HISTORICAL_TAG in v0.1.0 v0.2.0 v0.3.0 v0.4.0; do
+          build_historical_tag_docs "${HISTORICAL_TAG}" "${HISTORICAL_TAG}" "${HISTORICAL_TAG}"
+        done
+        build_historical_tag_docs "v0.4.0" "stable" "stable (v0.4.0)"
         build_docs_target "dev" "dev"
       elif [ -n "${CI_COMMIT_TAG:-}" ]; then
         build_docs_target "${CI_COMMIT_TAG}" "${CI_COMMIT_TAG}"
