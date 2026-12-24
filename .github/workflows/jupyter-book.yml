@@ -30,19 +30,29 @@ jobs:
         with:
           python-version: 3.12.7
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
       - name: Install dependencies
         run: |
-          pip install -r requirements.dev.txt && pip install .
+          uv sync --all-groups
 
       - name: Cache Executed Notebooks
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: _build/.jupyter_cache
-          key: jupyter-book-cache-${{ hashFiles('requirements.dev.txt') }}
+          key: jupyter-book-cache-${{ hashFiles('uv.lock') }}
 
       - name: Build the book
         run: |
-          jupyter-book build .
+          uv run poe docs:build
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
