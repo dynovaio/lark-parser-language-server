@@ -1,7 +1,5 @@
 """Tests for lark_parser_language_server/symbol_table/errors.py module."""
 
-import pytest
-
 from lark_parser_language_server.symbol_table.errors import (
     DefinitionNotFoundError,
     DefinitionNotFoundForReferenceError,

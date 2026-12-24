@@ -131,7 +131,7 @@ version_files = [
 shell = """
 cp README.md README.md.bak
 trap 'mv README.md.bak README.md' EXIT
-sed -i -e '/pypi:badge:/d' -e '/Codacy .* Badge/d' -e '/Gitlab Pipeline Status/d' README.md
+sed -i -e '/pypi:badge:/d' -e '/Codacy.*Badge/d' -e '/Gitlab Pipeline Status/d' README.md
 uv run jupyter book build --html
 """
 
@@ -192,9 +192,6 @@ ignore = [
   "E501",  # line too long, handled by black (or ruff-format)
   "E203",  # space before :
   "E231",  # missing whitespace after ','
-  "E722",  # do not use bare 'except'
-  "F401",  # imported but unused
-  "F811",  # redefinition of unused
   "D100",  # Missing docstring in public module
   "D101",  # Missing docstring in public class
   "D102",  # Missing docstring in public method

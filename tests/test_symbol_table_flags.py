@@ -2,8 +2,6 @@
 
 from enum import Flag, StrEnum
 
-import pytest
-
 from lark_parser_language_server.symbol_table.flags import Directives, Kind, Modifiers
 
 

@@ -1,5 +1,3 @@
-from typing import Optional
-
 from lark_parser_language_server.symbol_table.symbol import Position
 
 
