@@ -924,6 +924,25 @@ class TestKeyword:
         assert item.detail == "Keyword"
         assert item.documentation == "Lark keyword: import"
 
+    def test_keyword_to_lsp_completion_item_with_prefix(self):
+        """Test Keyword.to_lsp_completion_item with % directive prefix."""
+        keyword = Keyword(name="import")
+
+        without_leading = keyword.to_lsp_completion_item(
+            include_prefix=True,
+            has_leading_percent=False,
+        )
+        assert without_leading.label == "%import"
+        assert without_leading.insert_text == "%import"
+        assert without_leading.filter_text == "import"
+
+        with_leading = keyword.to_lsp_completion_item(
+            include_prefix=True,
+            has_leading_percent=True,
+        )
+        assert with_leading.label == "%import"
+        assert with_leading.insert_text == "import"
+
 
 class TestModuleConstants:
     """Test cases for module-level constants."""
@@ -981,6 +1000,8 @@ class TestModuleIntegration:
         assert Directives.EXTENDED in definition.directives
         assert Modifiers.INLINED in definition.modifiers
         assert Modifiers.PINNED in definition.modifiers
+        assert "* Overridden." in definition.documentation
+        assert "* Extended." in definition.documentation
 
     def test_nested_definitions(self):
         """Test nested definition structure."""

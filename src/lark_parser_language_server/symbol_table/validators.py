@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from typing import Optional
 
 from lark_parser_language_server.symbol_table.errors import (
     DefinitionNotFoundError,
@@ -7,8 +6,16 @@ from lark_parser_language_server.symbol_table.errors import (
     MultipleDefinitionsError,
     ShadowedDefinitionError,
 )
+from lark_parser_language_server.symbol_table.flags import Directives
 from lark_parser_language_server.symbol_table.symbol import Definition, Reference
-from lark_parser_language_server.syntax_tree.nodes import Import, Rule
+from lark_parser_language_server.syntax_tree.nodes import Import, Rule, Term
+
+
+def _is_override_or_extend(definition: Definition) -> bool:
+    directives = getattr(definition, "directives", None)
+    return isinstance(directives, Directives) and bool(
+        directives & (Directives.OVERRIDED | Directives.EXTENDED)
+    )
 
 
 def validate_single_definition(
@@ -16,9 +23,6 @@ def validate_single_definition(
     definitions: list[Definition],
     error_handler: Callable[[Exception, Definition | None], None] | None = None,
 ) -> None:
-    if len(definitions) == 1:
-        return
-
     error: Exception | None = None
 
     if len(definitions) < 1:
@@ -30,7 +34,16 @@ def validate_single_definition(
 
         raise error
 
-    for definition in definitions[1:]:
+    primary_definitions = [
+        definition
+        for definition in definitions
+        if not _is_override_or_extend(definition)
+    ]
+
+    if len(primary_definitions) <= 1:
+        return
+
+    for definition in primary_definitions[1:]:
         error = MultipleDefinitionsError(
             definition.name, position=definition.selection_range.start
         )
@@ -64,21 +77,23 @@ def _reference_is_in_local_scope(
 ) -> bool:
     ast_node = getattr(reference, "ast_node", None)
 
-    if isinstance(ast_node, (Rule, Import)):
-        if isinstance(ast_node, Rule):
-            definition = definitions.get(str(ast_node.name), [None])[0]
-            is_in_range = reference.range in getattr(definition, "range", [])
-            is_in_children = name in getattr(definition, "children", {})
+    if isinstance(ast_node, (Rule, Term)):
+        candidates = definitions.get(str(ast_node.name), [])
+    elif isinstance(ast_node, Import):
+        alias = ast_node.alias
+        candidates = definitions.get(str(alias), []) if alias else []
+    else:
+        return False
 
-            return is_in_range or is_in_children
-
-        if isinstance(ast_node, Import):
-            alias = ast_node.alias
-            definition = definitions.get(str(alias), [None])[0] if alias else None
-            is_in_range = reference.range in getattr(definition, "range", [])
-            is_in_children = name in getattr(definition, "children", {})
-
-            return is_in_range or is_in_children
+    for definition in candidates:
+        if definition is None:
+            continue
+        def_range = getattr(definition, "range", None)
+        children = getattr(definition, "children", None) or {}
+        is_in_range = def_range is not None and (reference.range in def_range)
+        is_in_children = name in children
+        if is_in_range and is_in_children:
+            return True
 
     return False
 

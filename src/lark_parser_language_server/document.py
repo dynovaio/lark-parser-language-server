@@ -1,10 +1,12 @@
 import logging
+import re
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from lark import Lark, Tree
+from lark import Lark, Token, Tree
+from lark.exceptions import LarkError, UnexpectedInput
 from lark_parser_formatter import (
     FormatterConfig,
     FormatterError,
@@ -27,10 +29,52 @@ from pygls.uris import to_fs_path
 
 from lark_parser_language_server.parser import PARSER
 from lark_parser_language_server.symbol_table import SymbolTable
-from lark_parser_language_server.symbol_table.symbol import KEYWORDS, Reference
+from lark_parser_language_server.symbol_table.symbol import (
+    KEYWORDS,
+    Definition,
+)
+from lark_parser_language_server.symbol_table.symbol import (
+    Position as SymbolPosition,
+)
 from lark_parser_language_server.syntax_tree import AST_BUILDER, Ast
 
 logger = logging.getLogger(__name__)
+
+_GRAMMAR_ERROR_LOCATION_RE = re.compile(r"\bat line (\d+) column (\d+)\b")
+_NON_SYMBOL_TOKEN_TYPES = frozenset({"COMMENT", "STRING", "REGEXP"})
+
+
+def _is_in_line_comment_or_string(line_text: str, column: int) -> bool:
+    """Fallback single-line check for comments and double-quoted strings."""
+    in_string = False
+    escaped = False
+    for idx, ch in enumerate(line_text):
+        if in_string:
+            if idx == column:
+                return True
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == "#" and column >= idx:
+                return True
+            if (
+                ch == "/"
+                and idx + 1 < len(line_text)
+                and line_text[idx + 1] == "/"
+                and column >= idx
+            ):
+                return True
+            if ch == '"':
+                if idx == column:
+                    return True
+                in_string = True
+        if idx >= column:
+            break
+    return False
 
 
 class LarkDocument:
@@ -40,7 +84,6 @@ class LarkDocument:
     _source_path: Path | None
     _symbol_table: SymbolTable
     _parsed_tree: Tree | None
-    _references: dict[str, list[Reference]]
     _diagnostics: list[Diagnostic]
     _ast: Ast | None
 
@@ -51,7 +94,6 @@ class LarkDocument:
         self._source_path = self._resolve_source_path()
         self._symbol_table = SymbolTable()
         self._parsed_tree = None
-        self._references = {}
         self._diagnostics = []
         self._ast = None
         self._analyze()
@@ -70,9 +112,9 @@ class LarkDocument:
             self._validate_definitions()
             self._collect_references()
             self._validate_references()
-            # Load the grammar to catch any additional errors
-            self._load_document_grammar()
-        except Exception as error:  # pylint: disable=broad-except
+            if not self._diagnostics:
+                self._load_document_grammar()
+        except Exception as error:
             logger.exception("Error analyzing document %s", self.uri)
             logger.debug("Traceback: %s", traceback.format_exc())
             self._add_diagnostic(
@@ -91,6 +133,18 @@ class LarkDocument:
 
         return _on_parse_error
 
+    def _get_grammar_start_rules(self) -> str | list[str]:
+        rule_defs = self._symbol_table.get_rule_definitions()
+        for definition in rule_defs:
+            if definition.name == "start" and not definition.children:
+                return "start"
+
+        return list(
+            dict.fromkeys(
+                definition.name for definition in rule_defs if not definition.children
+            )
+        )
+
     def _load_document_grammar(self) -> None:
         kwargs: dict[str, str] = {}
 
@@ -103,15 +157,31 @@ class LarkDocument:
                 self.uri,
             )
 
+        start_rules = self._get_grammar_start_rules()
+
         # Lark's grammar loader performs additional validation that is not
         # covered by the document parser, including import resolution.
-        # source_path must be a filesystem path for relative imports to work.
-        Lark(
-            self.source,
-            parser="lalr",
-            start="start",
-            **kwargs,
-        )
+        # Normalize CRLF to LF (matching Python universal-newline file reads)
+        # and use Earley + dynamic start rules to avoid false errors on
+        # Windows buffers, start-less sub-grammars, and non-LALR grammars.
+        normalized_source = self.source.replace("\r\n", "\n")
+        try:
+            Lark(
+                normalized_source,
+                parser="earley",
+                start=start_rules,
+                **kwargs,
+            )
+        except (LarkError, OSError) as error:
+            logger.debug(
+                "Grammar validation failed for document %s: %s",
+                self.uri,
+                error,
+            )
+            self._add_diagnostic(
+                error,
+                message=f"Grammar error: {error}",
+            )
 
     def _parse_grammar(self) -> None:
         """Parse the Lark grammar and extract basic structure."""
@@ -159,8 +229,30 @@ class LarkDocument:
         message: str | None = None,
     ) -> None:
         """Add a diagnostic to the list."""
+        raw_line = getattr(error, "line", None)
+        raw_col = getattr(error, "column", None)
+        default_width = 1
+
+        if isinstance(error, UnexpectedInput):
+            line = (raw_line - 1) if isinstance(raw_line, int) else 0
+            col = (raw_col - 1) if isinstance(raw_col, int) else 0
+            token = getattr(error, "token", None)
+            if isinstance(token, Token) and token.type != "$END" and token.value:
+                default_width = max(1, len(token.value.splitlines()[0]))
+        elif raw_line is None and raw_col is None:
+            match = _GRAMMAR_ERROR_LOCATION_RE.search(str(error))
+            if match:
+                line = int(match.group(1)) - 1
+                col = int(match.group(2)) - 1
+            else:
+                line = 0
+                col = 0
+        else:
+            line = raw_line if isinstance(raw_line, int) else 0
+            col = raw_col if isinstance(raw_col, int) else 0
+
         # Ensure line and column are within bounds
-        line = max(0, getattr(error, "line", 0))
+        line = max(0, line)
         if self.lines:
             line = min(line, len(self.lines) - 1)
             line_text = self.lines[line]
@@ -168,10 +260,8 @@ class LarkDocument:
             line = 0
             line_text = ""
 
-        col = max(0, getattr(error, "column", 0))
-        col = min(col, len(line_text))
-
-        width = getattr(error, "width", 1)
+        col = max(0, min(col, len(line_text)))
+        width = getattr(error, "width", default_width)
 
         diagnostic = Diagnostic(
             range=Range(
@@ -190,15 +280,37 @@ class LarkDocument:
         """Get all diagnostics for this document."""
         return self._diagnostics
 
+    def _is_in_non_symbol_token(self, line: int, column: int) -> bool:
+        """Return True if 0-based (line, column) lies inside a comment or literal."""
+        if isinstance(self._parsed_tree, Tree):
+            for token in self._parsed_tree.scan_values(
+                lambda val: (
+                    isinstance(val, Token) and val.type in _NON_SYMBOL_TOKEN_TYPES
+                )
+            ):
+                start_line = (token.line or 1) - 1
+                start_col = (token.column or 1) - 1
+                end_line = (token.end_line or token.line or 1) - 1
+                end_col = (
+                    token.end_column or ((token.column or 1) + len(token.value))
+                ) - 1
+                if (start_line, start_col) <= (line, column) < (end_line, end_col):
+                    return True
+
+        return _is_in_line_comment_or_string(self.lines[line], column)
+
     def get_symbol_at_position(
         self, line: int, column: int
     ) -> tuple[str, int, int] | None:
         """Get the symbol at the given position."""
-        if line >= len(self.lines):
+        if line < 0 or line >= len(self.lines):
             return None
 
         line_text = self.lines[line]
-        if column >= len(line_text):
+        if column < 0 or column >= len(line_text):
+            return None
+
+        if self._is_in_non_symbol_token(line, column):
             return None
 
         # Find word boundaries
@@ -217,7 +329,28 @@ class LarkDocument:
         if start == end:
             return None
 
+        # Ignore directive keywords such as %import, %ignore, %declare
+        if start > 0 and line_text[start - 1] == "%":
+            return None
+
         return (line_text[start:end], start, end)
+
+    def _resolve_definition_at(
+        self,
+        symbol_name: str,
+        line: int,
+        column: int,
+    ) -> Definition | None:
+        """Resolve a local parameter definition at (line, column), or global symbol."""
+        cursor = SymbolPosition(line=line, column=column)
+        for definitions in self._symbol_table.definitions.values():
+            for definition in definitions:
+                children = definition.children or {}
+                if symbol_name in children and cursor in definition.range:
+                    return children[symbol_name][0]
+
+        symbols = self._symbol_table[symbol_name]
+        return symbols[0] if symbols else None
 
     def get_definition_location(self, symbol_name: str) -> Location | None:
         """Get the definition location of a symbol."""
@@ -227,13 +360,8 @@ class LarkDocument:
 
     def get_references(self, symbol_name: str) -> list[Location]:
         """Get all reference locations of a symbol."""
-        if symbol_name not in self._references:
-            return []
-
-        return [
-            reference.to_lsp_location(uri=self.uri)
-            for reference in self._references[symbol_name]
-        ]
+        references = self._symbol_table.references.get(symbol_name, [])
+        return [reference.to_lsp_location(uri=self.uri) for reference in references]
 
     def get_document_symbols(self) -> list[DocumentSymbol]:
         """Get document symbols for outline view."""
@@ -243,19 +371,31 @@ class LarkDocument:
             for definition in symbol_definitions
         ]
 
-    def get_completions(  # pylint: disable=unused-argument
-        self, line: int, col: int
-    ) -> list[CompletionItem]:
+    def get_completions(self, line: int, col: int) -> list[CompletionItem]:
         """Get completion suggestions at the given position."""
         completions = [
-            definition.to_lsp_completion_item()
+            definitions[0].to_lsp_completion_item()
             for definitions in self._symbol_table.definitions.values()
-            for definition in definitions
+            if definitions
         ]
+
+        has_leading_percent = False
+        if 0 <= line < len(self.lines):
+            line_text = self.lines[line]
+            clamped_col = max(0, min(col, len(line_text)))
+            word_start = clamped_col
+            while word_start > 0 and (
+                line_text[word_start - 1].isalnum() or line_text[word_start - 1] == "_"
+            ):
+                word_start -= 1
+            has_leading_percent = word_start > 0 and line_text[word_start - 1] == "%"
 
         for keyword in KEYWORDS:
             completions.append(
-                keyword.to_lsp_completion_item(),
+                keyword.to_lsp_completion_item(
+                    include_prefix=True,
+                    has_leading_percent=has_leading_percent,
+                ),
             )
 
         return completions
@@ -269,12 +409,9 @@ class LarkDocument:
 
         symbol_name, start_column, end_column = symbol_info
 
-        symbols = self._symbol_table[symbol_name]
-
-        if symbols is None:
+        symbol = self._resolve_definition_at(symbol_name, line, column)
+        if symbol is None:
             return None
-
-        symbol = symbols[0]
 
         return symbol.to_lsp_hover_info(
             range_=Range(

@@ -228,6 +228,8 @@ class Definition:
                 else ""
             ),
             "* Declared." if self.directives & Directives.DECLARED else "",
+            "* Overridden." if self.directives & Directives.OVERRIDED else "",
+            "* Extended." if self.directives & Directives.EXTENDED else "",
             (
                 "* Conditionally inlined."
                 if self.modifiers & Modifiers.CONDITIONALLY_INLINED
@@ -334,12 +336,27 @@ class Reference:
 class Keyword:
     name: str
 
-    def to_lsp_completion_item(self) -> CompletionItem:
+    def to_lsp_completion_item(
+        self,
+        include_prefix: bool = False,
+        has_leading_percent: bool = False,
+    ) -> CompletionItem:
+        if not include_prefix:
+            return CompletionItem(
+                label=self.name,
+                kind=CompletionItemKind.Keyword,
+                detail="Keyword",
+                documentation=f"Lark keyword: {self.name}",
+            )
+
+        prefixed = f"%{self.name}"
         return CompletionItem(
-            label=self.name,
+            label=prefixed,
             kind=CompletionItemKind.Keyword,
             detail="Keyword",
-            documentation=(f"Lark keyword: {self.name}"),
+            documentation=f"Lark directive: {prefixed}",
+            filter_text=self.name,
+            insert_text=self.name if has_leading_percent else prefixed,
         )
 
 

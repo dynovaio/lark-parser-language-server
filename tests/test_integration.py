@@ -276,4 +276,5 @@ class TestLarkLanguageServerIntegration:
         # Verify results
         assert len(completions) > 0
         assert len(symbols) > 0
-        assert isinstance(refs_number, list)
+        assert len(refs_number) == 1
+        assert doc.get_diagnostics() == []

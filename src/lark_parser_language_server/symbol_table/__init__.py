@@ -1,5 +1,4 @@
 import logging
-from typing import Optional, cast
 
 from lark_parser_language_server.symbol_table.flags import Kind
 from lark_parser_language_server.symbol_table.symbol import Definition, Reference
@@ -12,7 +11,7 @@ from lark_parser_language_server.symbol_table.validators import (
     validate_single_definition,
     validate_undefined_reference,
 )
-from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule
+from lark_parser_language_server.syntax_tree.nodes import Ast, Import, Rule, Term
 
 logger = logging.getLogger(__name__)
 
@@ -89,10 +88,13 @@ class SymbolTable:
     def get_all_definitions(self) -> list[Definition]:
         if not self._all_definitions:
             template_parameters: list[Definition] = [
-                cast(Definition, parameter)
-                for rule in self.get_rule_definitions()
-                for parameter in getattr(rule, "children", {}).items()
-                if rule.children
+                parameter
+                for parent in (
+                    *self.get_rule_definitions(),
+                    *self.get_terminal_definitions(),
+                )
+                for child_defs in (getattr(parent, "children", None) or {}).values()
+                for parameter in child_defs
             ]
 
             self._all_definitions = [
@@ -118,7 +120,7 @@ class SymbolTable:
             ast_node = getattr(reference, "ast_node", None)
             definitions = []
 
-            if isinstance(ast_node, Rule):
+            if isinstance(ast_node, (Rule, Term)):
                 parent_name = str(ast_node.name)
                 definitions = self.definitions.get(parent_name) or []
 
@@ -168,9 +170,11 @@ class SymbolTable:
 
         child_definitions = [
             child_definition
-            for rule in self.get_rule_definitions()
-            for child_definition in getattr(rule, "children", {}).items()
-            if rule.children
+            for parent in (
+                *self.get_rule_definitions(),
+                *self.get_terminal_definitions(),
+            )
+            for child_definition in (getattr(parent, "children", None) or {}).items()
         ]
 
         for name, definitions in child_definitions:

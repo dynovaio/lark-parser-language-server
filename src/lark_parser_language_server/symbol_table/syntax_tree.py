@@ -1,4 +1,4 @@
-from typing import Optional, cast
+from typing import cast
 
 from lark import Token
 
@@ -31,23 +31,6 @@ def definitions_from_declare(declare: Declare) -> list[Definition]:
             ast_node=declare,
         )
         for symbol in declare.symbols
-    ]
-
-
-def definitions_from_expansions(
-    expansions: list[Expansion], container: Definition
-) -> list[Definition]:
-    return [
-        Definition(
-            name=str(expansion.alias),
-            kind=Kind.RULE,
-            range=Range.from_meta(expansion.meta),
-            selection_range=Range.from_token(expansion.alias),
-            ast_node=container.ast_node,
-            container=container,
-        )
-        for expansion in expansions
-        if expansion.alias
     ]
 
 
@@ -95,11 +78,10 @@ def definitions_from_import(import_: Import) -> list[Definition]:
 def definitions_from_rule_params(
     params: list[Token], parent: Definition
 ) -> list[Definition]:
-
     return [
         Definition(
             name=str(token),
-            kind=Kind.RULE,
+            kind=Kind.TERMINAL if token.type == "TERMINAL" else Kind.RULE,
             range=parent.range,
             selection_range=Range.from_token(token),
             ast_node=parent.ast_node,
@@ -125,13 +107,7 @@ def definitions_from_rule(rule: Rule) -> list[Definition]:
     for modifier in rule.modifiers:
         rule_definition.modifiers |= Modifiers.from_char(modifier)
 
-    return [
-        rule_definition,
-        *definitions_from_expansions(
-            rule.expansions,
-            container=rule_definition,
-        ),
-    ]
+    return [rule_definition]
 
 
 def definitions_from_term(term: Term) -> list[Definition]:
@@ -143,22 +119,47 @@ def definitions_from_term(term: Term) -> list[Definition]:
         ast_node=term,
     )
 
+    for parameter_definition in definitions_from_rule_params(
+        getattr(term, "parameters", None) or [], term_definition
+    ):
+        term_definition.append_child(parameter_definition)
+
     for modifier in term.modifiers:
         term_definition.modifiers |= Modifiers.from_char(modifier)
 
-    return [
-        term_definition,
-        *definitions_from_expansions(
-            term.expansions,
-            container=term_definition,
-        ),
-    ]
+    return [term_definition]
+
+
+def definitions_from_override(override: Override) -> list[Definition]:
+    definitions = definitions_from_ast_node(override.definition)
+    override_range = Range.from_meta(override.meta)
+    for definition in definitions:
+        definition.directives |= Directives.OVERRIDED
+        definition.range = override_range
+        for child_defs in (definition.children or {}).values():
+            for child in child_defs:
+                child.range = override_range
+    return definitions
+
+
+def definitions_from_extend(extend: Extend) -> list[Definition]:
+    definitions = definitions_from_ast_node(extend.definition)
+    extend_range = Range.from_meta(extend.meta)
+    for definition in definitions:
+        definition.directives |= Directives.EXTENDED
+        definition.range = extend_range
+        for child_defs in (definition.children or {}).values():
+            for child in child_defs:
+                child.range = extend_range
+    return definitions
 
 
 def definitions_from_ast_node(node: AstNode) -> list[Definition]:
     extractor_map = {
         Declare: definitions_from_declare,
         Import: definitions_from_import,
+        Override: definitions_from_override,
+        Extend: definitions_from_extend,
         Rule: definitions_from_rule,
         Term: definitions_from_term,
     }
@@ -170,14 +171,8 @@ def definitions_from_ast_node(node: AstNode) -> list[Definition]:
 def references_from_declare(
     declare: Declare, ast_node: AstNode | None = None
 ) -> list[Reference]:
-    if ast_node is None:
-        ast_node = declare
-
-    return [
-        reference
-        for symbol in declare.symbols
-        for reference in references_from_ast_node(symbol, ast_node=ast_node)
-    ]
+    _ = (declare, ast_node)
+    return []
 
 
 def references_from_ignore(
@@ -196,39 +191,30 @@ def references_from_ignore(
 def references_from_import(
     import_: Import, ast_node: AstNode | None = None
 ) -> list[Reference]:
-    if ast_node is None:
-        ast_node = import_
-
-    return [
-        *[
-            reference
-            for symbol in import_.symbols
-            for reference in references_from_ast_node(symbol, ast_node=ast_node)
-        ],
-        *(
-            references_from_ast_node(import_.alias, ast_node=ast_node)
-            if import_.alias
-            else []
-        ),
-    ]
+    _ = (import_, ast_node)
+    return []
 
 
 def references_from_override(
     override: Override, ast_node: AstNode | None = None
 ) -> list[Reference]:
-    if ast_node is None:
-        ast_node = override
-
-    return references_from_ast_node(override.definition, ast_node=ast_node)
+    target_ast_node = (
+        ast_node
+        if ast_node is not None or isinstance(override.definition, (Rule, Term))
+        else override
+    )
+    return references_from_ast_node(override.definition, ast_node=target_ast_node)
 
 
 def references_from_extend(
     extend: Extend, ast_node: AstNode | None = None
 ) -> list[Reference]:
-    if ast_node is None:
-        ast_node = extend
-
-    return references_from_ast_node(extend.definition, ast_node=ast_node)
+    target_ast_node = (
+        ast_node
+        if ast_node is not None or isinstance(extend.definition, (Rule, Term))
+        else extend
+    )
+    return references_from_ast_node(extend.definition, ast_node=target_ast_node)
 
 
 def references_from_template_usage(
@@ -261,6 +247,13 @@ def references_from_maybe(
 def references_from_expr(
     expr: Expr, ast_node: AstNode | None = None
 ) -> list[Reference]:
+    if isinstance(expr.atom, list):
+        return [
+            reference
+            for item in expr.atom
+            for reference in references_from_ast_node(item, ast_node=ast_node)
+        ]
+
     if isinstance(expr.atom, (AstNode, Token)):
         return references_from_ast_node(expr.atom, ast_node=ast_node)
 
@@ -271,16 +264,9 @@ def references_from_expansion(
     expansion: Expansion, ast_node: AstNode | None = None
 ) -> list[Reference]:
     return [
-        *[
-            reference
-            for expression in expansion.expressions
-            for reference in references_from_ast_node(expression, ast_node=ast_node)
-        ],
-        *(
-            references_from_ast_node(expansion.alias, ast_node=ast_node)
-            if expansion.alias
-            else []
-        ),
+        reference
+        for expression in expansion.expressions
+        for reference in references_from_ast_node(expression, ast_node=ast_node)
     ]
 
 
@@ -289,13 +275,11 @@ def references_from_term(
 ) -> list[Reference]:
     if ast_node is None:
         ast_node = term
+
     return [
-        *references_from_ast_node(term.name, ast_node=ast_node),
-        *[
-            reference
-            for expansion in term.expansions
-            for reference in references_from_ast_node(expansion, ast_node=ast_node)
-        ],
+        reference
+        for expansion in term.expansions
+        for reference in references_from_ast_node(expansion, ast_node=ast_node)
     ]
 
 
@@ -306,17 +290,9 @@ def references_from_rule(
         ast_node = rule
 
     return [
-        *references_from_ast_node(rule.name, ast_node=ast_node),
-        *[
-            reference
-            for param in rule.parameters
-            for reference in references_from_ast_node(param, ast_node=ast_node)
-        ],
-        *[
-            reference
-            for expansion in rule.expansions
-            for reference in references_from_ast_node(expansion, ast_node=ast_node)
-        ],
+        reference
+        for expansion in rule.expansions
+        for reference in references_from_ast_node(expansion, ast_node=ast_node)
     ]
 
 
