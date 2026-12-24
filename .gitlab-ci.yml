@@ -3,112 +3,174 @@
 # ---------------------------------------------------------------------------- #
 stages:
   - test
-  - bulild
-  - deploy
+  - package
   - release
 
 before_script:
-  - ./devops/python/setup_poetry.sh
+  - curl -LsSf https://astral.sh/uv/install.sh | sh
+  - export PATH="$HOME/.local/bin:$PATH"
 
 cache:
   paths:
-    - .cache/pypoetry
+    - .venv
+    - .tox
 
 # ---------------------------------------------------------------------------- #
 # Test                                                                         #
 # ---------------------------------------------------------------------------- #
-package:test:py313:
+test:develop:py314:
   stage: test
-  image: python:3.13
+  image: python:3.14
   script:
-    - ./devops/python/setup_dependencies.sh
-    - ./devops/python/execute_tests.sh
-    - ./devops/python/upload_coverage.sh
-  cache:
-    key: ${CI_JOB_NAME}
-    paths:
-      - .tox
-  artifacts:
-    when: always
-    reports:
-      junit: report.xml
+    - uv sync --all-groups
+    - uv run tox -e coverage
+  only:
+    - develop
+
+test:tag:py314:
+  stage: test
+  image: python:3.14
+  script:
+    - uv sync --all-groups
+    - uv run tox -e coverage
+  only:
+    - /v(\d+)\.(\d+)\.(\d+)/
+
+test:master:py314:
+  stage: test
+  image: python:3.14
+  script:
+    - uv sync --all-groups
+    - uv run tox -e coverage
+    - bash <(curl -Ls https://coverage.codacy.com/get.sh) report -r cobertura.xml
+  only:
+    - master
 
 # ---------------------------------------------------------------------------- #
 # Package                                                                      #
 # ---------------------------------------------------------------------------- #
-package:bulild:py313:
-  stage: bulild
-  image: python:3.13
+package:tag:py314:
+  stage: package
+  image: python:3.14
   script:
-    - ./devops/python/build_package.sh
+    - uv build
+    - echo "VERSION=${CI_COMMIT_TAG#v}" > release.env
+    - |
+      python -c "import sys, re; content = open('CHANGELOG.md').read(); match = re.search(r'## ' + sys.argv[1] + r'.*?\n(.*?)(\n## |$)', content, re.DOTALL); open('release_notes.md', 'w').write(match.group(1).strip() if match else '')" $CI_COMMIT_TAG
   artifacts:
     paths:
       - dist/
+      - release_notes.md
+    reports:
+      dotenv: release.env
     expire_in: 1 week
   dependencies:
-    - package:test:py313
+    - test:tag:py314
   only:
     - /v(\d+)\.(\d+)\.(\d+)/
-
-docs:bulild:py313:
-  stage: bulild
-  image: python:3.13
-  script:
-    - ./devops/python/setup_dependencies.sh
-    - ./devops/python/build_docs_with_jupyterbook.sh
-  artifacts:
-    paths:
-      - _build/
-    expire_in: 1 week
-  dependencies:
-    - package:test:py313
-  only:
-    - master
 
 # ---------------------------------------------------------------------------- #
 # Release                                                                      #
 # ---------------------------------------------------------------------------- #
-package:deploy:py313:
-  stage: deploy
-  image: python:3.13
+release:tag:py314:
+  stage: release
+  image: python:3.14
+  environment:
+    name: pypi
+    url: https://pypi.org/project/lark-parser-language-server/
+  id_tokens:
+    PYPI_ID_TOKEN:
+      aud: pypi
   script:
-    - ./devops/python/setup_pypi_credentials.sh
-    - ./devops/python/publish_package_to_pypi.sh
+    - uv publish
   dependencies:
-    - package:bulild:py313
+    - package:tag:py314
   only:
     - /v(\d+)\.(\d+)\.(\d+)/
 
-package:release:gitlab:py313:
+gitlab_release:tag:py314:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
-  rules:
-    - if: $CI_COMMIT_TAG # Run this job when a tag is created
-  before_script:
-    - echo ""
+  before_script: []
   script:
-    - echo "Creating Release $CI_COMMIT_TAG"
-  release: # See https://docs.gitlab.com/ee/ci/yaml/#release for available properties
+    - echo "Creating GitLab release for $CI_COMMIT_TAG"
+  release:
+    name: "Release $CI_COMMIT_TAG"
+    description: "./release_notes.md"
     tag_name: "$CI_COMMIT_TAG"
-    description: "$CI_COMMIT_TAG"
+    assets:
+      links:
+        - name: "PyPI"
+          url: "https://pypi.org/project/lark-parser-language-server/$VERSION/"
+          link_type: "package"
   dependencies:
-    - package:bulild:py313
+    - package:tag:py314
+  only:
+    - /v(\d+)\.(\d+)\.(\d+)/
 
-# Gitlab requires the use of the name "pages" for the job  in order to have
-# Gitlab Pages working correctly.
-# docs:deploy:py313:
 pages:
-  stage: deploy
-  image: busybox:latest
-  before_script:
-    - echo "Doesn't need any setup"
+  stage: release
+  image: python:3.14
+  environment:
+    name: documentation
+    url: https://softbutterfly.gitlab.io/open-source/lark-parser-language-server
   script:
-    - ./devops/python/publish_docs_to_gitlab_pages.sh
+    - uv sync --all-groups
+    - apt-get update && apt-get install -y rsync
+    - curl -fsSLO https://nodejs.org/dist/v20.18.0/node-v20.18.0-linux-x64.tar.xz
+    - tar -xJf node-v20.18.0-linux-x64.tar.xz -C /usr/local --strip-components=1 --no-same-owner
+    - rm node-v20.18.0-linux-x64.tar.xz
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        export TARGET_DIR="dev"
+      elif [ "$CI_COMMIT_BRANCH" = "master" ]; then
+        export TARGET_DIR="stable"
+      elif [ -n "$CI_COMMIT_TAG" ]; then
+        export TARGET_DIR="${CI_COMMIT_TAG}"
+      else
+        echo "Unknown branch or tag, skipping deployment"
+        exit 0
+      fi
+    - export BASE_URL="/open-source/lark-parser-language-server/${TARGET_DIR}"
+    - |
+      VERSION_TITLE="${TARGET_DIR:-v0.4.0}"
+      sed -i "s/{{VERSION_PLACEHOLDER}}/$VERSION_TITLE/g" _site/site.yml
+    - |
+      git config --global user.email "ci@gitlab.com"
+      git config --global user.name "GitLab CI"
+      mkdir -p pages-backup
+      # Download artifacts for all significant refs to build cumulative history
+      for REF in $(git --no-pager tag) master develop; do
+        if curl --silent --show-error --fail --location --output artifacts.zip "https://gitlab.com/api/v4/projects/$CI_PROJECT_ID/jobs/artifacts/$REF/download?job=pages"; then
+          unzip -q artifacts.zip -d extracted_artifacts 2>/dev/null || true
+          if [ -d "extracted_artifacts/public" ]; then
+            rsync -av extracted_artifacts/public/ pages-backup/ >/dev/null || true
+          fi
+          rm -rf artifacts.zip extracted_artifacts
+        else
+          echo "No artifact found for $REF, skipping."
+        fi
+      done
+    - mkdir -p public
+    - |
+      if [ -d "pages-backup" ] && [ "$(ls -A pages-backup)" ]; then
+        rsync -av --exclude='.git' pages-backup/ public/ >/dev/null || true
+      fi
+    - uv run poe docs:build
+    - |
+      if [ -n "$TARGET_DIR" ]; then
+        mkdir -p "public/${TARGET_DIR}"
+        rsync -av --delete _build/html/ "public/${TARGET_DIR}/" >/dev/null
+      else
+        rsync -av --delete _build/html/ public/ >/dev/null
+      fi
+    - uv run python scripts/generate_version_index.py --output public/versions.html
+    - cp scripts/templates/redirect.html public/index.html
+    - touch public/.nojekyll
   artifacts:
     paths:
-      - public/
-    expire_in: 1 week
-  dependencies:
-    - docs:bulild:py313
+      - public
   only:
+    - develop
     - master
+    - tags
