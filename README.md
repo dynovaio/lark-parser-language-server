@@ -32,7 +32,7 @@ keywords
 
 ## Requirements
 
-* Python 3.9.0 or higher
+* Python 3.11.0 or higher
 
 ## Install
 
@@ -100,4 +100,4 @@ This project is licensed under the terms of the Apache-2.0 license. See the
 [docs]: https://dynovaio.github.io/lark-parser-language-server
 [changelog]: https://github.com/dynovaio/lark-parser-language-server/blob/develop/CHANGELOG.md
 [contributors]: https://github.com/dynovaio/lark-parser-language-server/graphs/contributors
-[license]: https://github.com/dynovaio/lark-parser-language-server/blob/develop/LICENSE.txt
+[license]: https://github.com/dynovaio/lark-parser-language-server/blob/develop/LICENSE
