@@ -121,11 +121,23 @@ version_files = [
 "lint:types" = "uv run ty check"
 "lint:docs" = "uv run pre-commit run markdownlint --all-files"
 "test" = "uv run pytest --cov lark_parser_language_server --cov-report term"
-"test:tox" = { shell = "if [ \"$fail_fast\" = \"True\" ]; then FF=\"--fail-fast\"; else FF=\"\"; fi; uv run tox run-parallel --parallel $jobs -e $envlist $FF", args = [
-  { name = "jobs", options = ["-j", "--jobs"], default = "2" },
-  { name = "envlist", options = ["-e", "--envlist"], default = "ALL" },
-  { name = "fail_fast", options = ["-f", "--fail-fast"], type = "boolean" },
-] }
+[tool.poe.tasks."test:tox"]
+shell = 'if [ "$fail_fast" = "True" ]; then FF="--fail-fast"; else FF=""; fi; uv run tox run-parallel --parallel $jobs -e $envlist $FF'
+
+[[tool.poe.tasks."test:tox".args]]
+name = "jobs"
+options = ["-j", "--jobs"]
+default = "2"
+
+[[tool.poe.tasks."test:tox".args]]
+name = "envlist"
+options = ["-e", "--envlist"]
+default = "ALL"
+
+[[tool.poe.tasks."test:tox".args]]
+name = "fail_fast"
+options = ["-f", "--fail-fast"]
+type = "boolean"
 
 [tool.poe.tasks."docs:build"]
 shell = 'HOST="${HOST:-127.0.0.1}" NODE_OPTIONS="${NODE_OPTIONS:---dns-result-order=ipv4first}" uv run jupyter book build --html'
