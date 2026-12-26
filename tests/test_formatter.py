@@ -203,7 +203,7 @@ class TestDocumentFormatting:
 
         assert len(edits) == 1
         result = _apply_edit(source, edits[0])
-        assert "%import ...shared.tokens (IDENT)\n" in result
+        assert "%import ...shared.tokens.IDENT\n" in result
         assert "%import ..common (NUMBER, WS)\n" in result
         assert "%import .common (" not in result
 

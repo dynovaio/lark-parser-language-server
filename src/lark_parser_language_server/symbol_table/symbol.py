@@ -4,7 +4,7 @@ from textwrap import dedent
 
 from lark import Token, Tree
 from lark.tree import Meta
-from lark_parser_formatter import FormatterConfig, FormatterError, format_text
+from lark_parser_formatter import FormatterConfig, FormatterError, format_fragment
 from lsprotocol.types import (
     CompletionItem,
     CompletionItemKind,
@@ -38,7 +38,12 @@ def _format_hover_snippet(source_text: str) -> str:
     if not snippet:
         return "No definition available."
     try:
-        return format_text(snippet, _HOVER_FORMAT_CONFIG).strip()
+        return format_fragment(
+            snippet,
+            _HOVER_FORMAT_CONFIG,
+            preserve_directive_order=True,
+            trailing_newline=False,
+        )
     except FormatterError:
         return snippet
 
@@ -300,10 +305,13 @@ class Definition:
             range=range_,
         )
 
-    def to_lsp_location(self, uri: str) -> Location:
+    def to_lsp_location(
+        self, uri: str, *, use_selection_range: bool = False
+    ) -> Location:
+        target = self.selection_range if use_selection_range else self.range
         return Location(
             uri=uri,
-            range=self.range.to_lsp_range(),
+            range=target.to_lsp_range(),
         )
 
 
