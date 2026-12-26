@@ -33,7 +33,7 @@ def compute_next_version() -> str:
     )
     output = f"{result.stdout}\n{result.stderr}"
 
-    match = re.search(r"bump: version \S+ -> (\d+\.\d+\.\d+)", output)
+    match = re.search(r"bump: version \S+ (?:->|→) (\d+\.\d+\.\d+)", output)
     if match:
         return match.group(1)
 
