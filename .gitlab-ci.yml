@@ -355,9 +355,7 @@ pages:
         cp _site/site.yml.bak _site/site.yml
         sed -i "s/{{VERSION_PLACEHOLDER}}/${version_label}/g" _site/site.yml
         export BASE_URL="/open-source/lark-parser-language-server/${target_dir}"
-        if [ -d "_build" ]; then
-          find _build -mindepth 1 -maxdepth 1 ! -name templates -exec rm -rf {} +
-        fi
+        rm -rf _build
         uv run poe docs:build
         mkdir -p "public/${target_dir}"
         rsync -a --delete _build/html/ "public/${target_dir}/" >/dev/null
