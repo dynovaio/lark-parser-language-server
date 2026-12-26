@@ -1,6 +1,7 @@
 .*
 !.bandit
 !.coveragerc
+!.codacy.yml
 !.dockerignore
 !.editorconfig
 !.env.template
@@ -44,6 +45,5 @@ legacy
 public
 Makefile
 _build
-docs
 WARP.md
 htmlcov

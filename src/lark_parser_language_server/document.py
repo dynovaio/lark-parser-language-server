@@ -3,6 +3,7 @@ import re
 import traceback
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from lark import Lark, Token, Tree
@@ -15,19 +16,26 @@ from lark_parser_formatter import (
 )
 from lsprotocol.types import (
     CompletionItem,
+    CompletionItemKind,
     Diagnostic,
     DiagnosticSeverity,
     DocumentSymbol,
+    FoldingRange,
     FormattingOptions,
     Hover,
     Location,
+    MarkupContent,
+    MarkupKind,
     Position,
     Range,
+    SemanticTokens,
     TextEdit,
 )
 from pygls.uris import to_fs_path
 
+from lark_parser_language_server.folding import compute_folding_ranges
 from lark_parser_language_server.parser import PARSER
+from lark_parser_language_server.semantic_tokens import compute_semantic_tokens
 from lark_parser_language_server.symbol_table import SymbolTable
 from lark_parser_language_server.symbol_table.flags import Directives, Kind
 from lark_parser_language_server.symbol_table.symbol import (
@@ -37,12 +45,22 @@ from lark_parser_language_server.symbol_table.symbol import (
 from lark_parser_language_server.symbol_table.symbol import (
     Position as SymbolPosition,
 )
+from lark_parser_language_server.symbol_table.symbol import (
+    Range as SymbolRange,
+)
 from lark_parser_language_server.syntax_tree import AST_BUILDER, Ast
+from lark_parser_language_server.syntax_tree.nodes import Import
+
+if TYPE_CHECKING:
+    from lark_parser_language_server.workspace import WorkspaceIndex
 
 logger = logging.getLogger(__name__)
 
 _GRAMMAR_ERROR_LOCATION_RE = re.compile(r"\bat line (\d+) column (\d+)\b")
 _NON_SYMBOL_TOKEN_TYPES = frozenset({"COMMENT", "STRING", "REGEXP"})
+_IMPORT_PATH_CTX_RE = re.compile(r"^\s*%import\s+([.a-zA-Z0-9_]*)$")
+_IMPORT_LIST_CTX_RE = re.compile(r"^\s*%import\s+([.a-zA-Z0-9_]+)\s*\(([^)]*)$")
+_IMPORT_LIST_ITEM_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _is_in_line_comment_or_string(line_text: str, column: int) -> bool:
@@ -87,8 +105,16 @@ class LarkDocument:
     _parsed_tree: Tree | None
     _diagnostics: list[Diagnostic]
     _ast: Ast | None
+    _workspace_index: WorkspaceIndex | None
+    _validate_runtime: bool
 
-    def __init__(self, uri: str, source: str) -> None:
+    def __init__(
+        self,
+        uri: str,
+        source: str,
+        workspace_index: WorkspaceIndex | None = None,
+        validate_runtime: bool = True,
+    ) -> None:
         self.uri = uri
         self.source = source
         self.lines = source.splitlines()
@@ -97,6 +123,8 @@ class LarkDocument:
         self._parsed_tree = None
         self._diagnostics = []
         self._ast = None
+        self._workspace_index = workspace_index
+        self._validate_runtime = validate_runtime
         self._analyze()
 
     def _resolve_source_path(self) -> Path | None:
@@ -113,7 +141,7 @@ class LarkDocument:
             self._validate_definitions()
             self._collect_references()
             self._validate_references()
-            if not self._diagnostics:
+            if not self._diagnostics and self._validate_runtime:
                 self._load_document_grammar()
         except Exception as error:
             logger.exception("Error analyzing document %s", self.uri)
@@ -164,7 +192,7 @@ class LarkDocument:
         )
 
     def _load_document_grammar(self) -> None:
-        kwargs: dict[str, str] = {}
+        kwargs: dict[str, Any] = {}
 
         if self._source_path is not None:
             kwargs["source_path"] = str(self._source_path)
@@ -174,6 +202,11 @@ class LarkDocument:
                 "Relative grammar imports may not work.",
                 self.uri,
             )
+
+        if self._workspace_index is not None:
+            kwargs["import_paths"] = [
+                self._workspace_index.build_lark_import_loader(self._source_path)
+            ]
 
         start_rules = self._get_grammar_start_rules()
 
@@ -326,10 +359,13 @@ class LarkDocument:
             return None
 
         line_text = self.lines[line]
-        if column < 0 or column >= len(line_text):
+        if column < 0 or column > len(line_text):
             return None
 
-        if self._is_in_non_symbol_token(line, column):
+        probe_col = column - 1 if column == len(line_text) and column > 0 else column
+        if column < len(line_text) and self._is_in_non_symbol_token(line, column):
+            return None
+        if column == len(line_text) and self._is_in_non_symbol_token(line, probe_col):
             return None
 
         # Find word boundaries
@@ -353,6 +389,102 @@ class LarkDocument:
             return None
 
         return (line_text[start:end], start, end)
+
+    def get_import_path_at_position(
+        self,
+        line: int,
+        column: int,
+    ) -> tuple[Import, Range] | None:
+        """Return ``(Import, Range)`` if cursor sits on a module path segment."""
+        if self._ast is None:
+            return None
+        cursor = SymbolPosition(line=line, column=column)
+        for stmt in self._ast.statements:
+            if not isinstance(stmt, Import) or not stmt.path_tokens:
+                continue
+            for path_tok in stmt.path_tokens:
+                tok_range = SymbolRange.from_token(path_tok, use_clean_name=False)
+                if cursor in tok_range:
+                    return (stmt, tok_range.to_lsp_range())
+        return None
+
+    def get_definition_location_at(
+        self,
+        line: int,
+        column: int,
+    ) -> Location | None:
+        """Resolve Go to Definition at ``(line, column)`` including imports and params."""
+        # 1. Module path segment in %import
+        import_path_hit = self.get_import_path_at_position(line, column)
+        if import_path_hit is not None and self._workspace_index is not None:
+            imp_node, _ = import_path_hit
+            resolved = self._workspace_index.resolver.resolve(
+                imp_node.path, self._source_path
+            )
+            if resolved.target_uri is not None:
+                return Location(
+                    uri=resolved.target_uri,
+                    range=Range(
+                        start=Position(line=0, character=0),
+                        end=Position(line=0, character=0),
+                    ),
+                )
+            return None
+
+        symbol_info = self.get_symbol_at_position(line, column)
+        if symbol_info is None:
+            return None
+        symbol_name, *_ = symbol_info
+
+        # 2. Local template parameter {x} (skip Directives.IMPORTED alias children)
+        cursor = SymbolPosition(line=line, column=column)
+        for definitions in self._symbol_table.definitions.values():
+            for definition in definitions:
+                if definition.directives & Directives.IMPORTED:
+                    continue
+                children = definition.children or {}
+                if symbol_name in children and cursor in definition.range:
+                    param_def = children[symbol_name][0]
+                    return param_def.to_lsp_location(self.uri, use_selection_range=True)
+
+        # 3. Cross-file imported symbol (from %import line or rule usage)
+        if self._workspace_index is not None:
+            # Handle cursor on original symbol name in `%import mod.ORIG -> ALIAS`
+            if self._ast is not None:
+                for stmt in self._ast.statements:
+                    if not isinstance(stmt, Import) or stmt.alias is None:
+                        continue
+                    sym_tok = stmt.symbols[0]
+                    if cursor in SymbolRange.from_token(sym_tok):
+                        _, target_doc = self._workspace_index.resolve_import_module(
+                            self, stmt.path
+                        )
+                        if target_doc is not None:
+                            origin = self._workspace_index.resolve_symbol_origin(
+                                target_doc, str(sym_tok)
+                            )
+                            if origin is not None:
+                                origin_doc, origin_def = origin
+                                return origin_def.to_lsp_location(
+                                    origin_doc.uri, use_selection_range=True
+                                )
+
+            origin = self._workspace_index.resolve_symbol_origin(
+                self, symbol_name, prefer_imported=False
+            )
+            if origin is not None:
+                origin_doc, origin_def = origin
+                return origin_def.to_lsp_location(
+                    origin_doc.uri, use_selection_range=True
+                )
+
+        # 4. Local definition fallback
+        definition = self._symbol_table.get_definition(symbol_name)
+        return (
+            definition.to_lsp_location(self.uri, use_selection_range=True)
+            if definition
+            else None
+        )
 
     def _resolve_definition_at(
         self,
@@ -390,13 +522,233 @@ class LarkDocument:
             for definition in symbol_definitions
         ]
 
+    def get_folding_ranges(self) -> list[FoldingRange]:
+        """Get syntax-aware folding ranges for this document."""
+        return compute_folding_ranges(self._ast, self.lines)
+
+    def get_semantic_tokens(
+        self,
+        range_: Range | None = None,
+    ) -> SemanticTokens:
+        """Get semantic tokens for this document or a requested range."""
+        return compute_semantic_tokens(self, range_=range_)
+
+    def get_document_imports(self) -> list[dict[str, Any]]:
+        """Return structured JSON-serializable import metadata for ``lark/documentImports``."""
+        if self._ast is None:
+            return []
+
+        def _ser_range(lsp_range: Range) -> dict[str, dict[str, int]]:
+            return {
+                "start": {
+                    "line": lsp_range.start.line,
+                    "character": lsp_range.start.character,
+                },
+                "end": {
+                    "line": lsp_range.end.line,
+                    "character": lsp_range.end.character,
+                },
+            }
+
+        results: list[dict[str, Any]] = []
+        for stmt in self._ast.statements:
+            if not isinstance(stmt, Import):
+                continue
+
+            resolved_uri: str | None = None
+            is_stdlib = False
+            is_relative = stmt.path.startswith(".")
+            target_doc: LarkDocument | None = None
+            if self._workspace_index is not None:
+                resolved, target_doc = self._workspace_index.resolve_import_module(
+                    self, stmt.path
+                )
+                resolved_uri = resolved.target_uri
+                is_stdlib = resolved.is_stdlib
+                is_relative = resolved.is_relative
+
+            symbols_payload: list[dict[str, Any]] = []
+            for sym_tok in stmt.symbols:
+                sym_name = str(sym_tok)
+                alias_name = str(stmt.alias) if stmt.alias is not None else None
+                sel_tok = stmt.alias if stmt.alias is not None else sym_tok
+                target_range: dict[str, dict[str, int]] | None = None
+                sym_target_uri: str | None = resolved_uri
+                if target_doc is not None and self._workspace_index is not None:
+                    origin = self._workspace_index.resolve_symbol_origin(
+                        target_doc, sym_name
+                    )
+                    if origin is not None:
+                        sym_target_uri = origin[0].uri
+                        target_range = _ser_range(
+                            origin[1].selection_range.to_lsp_range()
+                        )
+                elif target_doc is not None:
+                    defs = target_doc._symbol_table.definitions.get(sym_name) or []
+                    if defs:
+                        target_range = _ser_range(
+                            defs[0].selection_range.to_lsp_range()
+                        )
+
+                symbols_payload.append(
+                    {
+                        "name": sym_name,
+                        "alias": alias_name,
+                        "kind": "rule" if sym_tok.type == "RULE" else "terminal",
+                        "selectionRange": _ser_range(
+                            SymbolRange.from_token(sel_tok).to_lsp_range()
+                        ),
+                        "targetUri": sym_target_uri,
+                        "targetRange": target_range,
+                    }
+                )
+
+            results.append(
+                {
+                    "path": stmt.path,
+                    "resolvedUri": resolved_uri,
+                    "isStdlib": is_stdlib,
+                    "isRelative": is_relative,
+                    "range": _ser_range(
+                        SymbolRange.from_meta(stmt.meta).to_lsp_range()
+                    ),
+                    "symbols": symbols_payload,
+                }
+            )
+
+        return results
+
+    def _logical_prefix_before_cursor(self, line: int, col: int) -> str:
+        r"""Reconstruct the logical line prefix before ``(line, col)`` across ``\`` continuations."""
+        if line < 0 or line >= len(self.lines):
+            return ""
+        clamped_col = max(0, min(col, len(self.lines[line])))
+        chunks = [self.lines[line][:clamped_col]]
+        prev_idx = line - 1
+        while prev_idx >= 0:
+            prev_text = self.lines[prev_idx].rstrip()
+            if prev_text.endswith("\\"):
+                chunks.append(prev_text[:-1])
+                prev_idx -= 1
+            else:
+                break
+        chunks.reverse()
+        return "".join(chunks)
+
+    def _get_module_symbol_completions(
+        self,
+        module_path: str,
+        *,
+        exclude: set[str] | None = None,
+    ) -> list[CompletionItem]:
+        """Return completion items for rules/terminals exported by ``module_path``."""
+        if self._workspace_index is None:
+            return []
+        _, target_doc = self._workspace_index.resolve_import_module(self, module_path)
+        if target_doc is None:
+            return []
+
+        excluded = exclude or set()
+        items: list[CompletionItem] = []
+        for name, defs in target_doc._symbol_table.definitions.items():
+            if not defs or name in excluded:
+                continue
+            item = defs[0].to_lsp_completion_item()
+            item.documentation = MarkupContent(
+                kind=MarkupKind.Markdown,
+                value=defs[0].documentation,
+            )
+            items.append(item)
+        return items
+
+    def _get_import_completions(self, prefix: str) -> list[CompletionItem] | None:
+        """Return contextual completions when cursor is inside an ``%import`` statement."""
+        list_match = _IMPORT_LIST_CTX_RE.match(prefix)
+        if list_match:
+            mod_path = list_match.group(1)
+            already_listed = set(_IMPORT_LIST_ITEM_RE.findall(list_match.group(2)))
+            return self._get_module_symbol_completions(mod_path, exclude=already_listed)
+
+        path_match = _IMPORT_PATH_CTX_RE.match(prefix)
+        if not path_match or self._workspace_index is None:
+            return None
+
+        raw = path_match.group(1)
+        if "." in raw and not raw.endswith("."):
+            parent_mod = raw.rsplit(".", 1)[0]
+            if parent_mod.strip("."):
+                _, target_doc = self._workspace_index.resolve_import_module(
+                    self, parent_mod
+                )
+                if target_doc is not None:
+                    return self._get_module_symbol_completions(parent_mod)
+        elif raw.endswith(".") and raw.strip("."):
+            parent_mod = raw[:-1]
+            _, target_doc = self._workspace_index.resolve_import_module(
+                self, parent_mod
+            )
+            if target_doc is not None:
+                return self._get_module_symbol_completions(parent_mod)
+
+        relative_only = raw.startswith(".")
+        modules = self._workspace_index.list_importable_modules(
+            self._source_path, relative_only=relative_only
+        )
+        items: list[CompletionItem] = []
+        for mod_name, is_stdlib in modules:
+            insert_name = (
+                mod_name[1:] if raw == "." and mod_name.startswith(".") else mod_name
+            )
+            items.append(
+                CompletionItem(
+                    label=mod_name,
+                    insert_text=insert_name,
+                    kind=CompletionItemKind.Module,
+                    detail=(
+                        "Lark standard library grammar"
+                        if is_stdlib
+                        else "Workspace Lark grammar"
+                    ),
+                )
+            )
+        return items
+
     def get_completions(self, line: int, col: int) -> list[CompletionItem]:
-        """Get completion suggestions at the given position."""
-        completions = [
-            definitions[0].to_lsp_completion_item()
-            for definitions in self._symbol_table.definitions.values()
-            if definitions
-        ]
+        """Get context-aware completion suggestions at the given position."""
+        prefix = self._logical_prefix_before_cursor(line, col)
+        import_items = self._get_import_completions(prefix)
+        if import_items is not None:
+            return import_items
+
+        completions: list[CompletionItem] = []
+
+        # Include local template parameters first when inside a parameterized rule/term
+        cursor = SymbolPosition(line=line, column=col)
+        param_names: set[str] = set()
+        for definitions in self._symbol_table.definitions.values():
+            for definition in definitions:
+                if definition.directives & Directives.IMPORTED:
+                    continue
+                children = definition.children or {}
+                if children and cursor in definition.range:
+                    for p_name in children:
+                        if p_name not in param_names:
+                            param_names.add(p_name)
+                            completions.append(
+                                CompletionItem(
+                                    label=p_name,
+                                    kind=CompletionItemKind.TypeParameter,
+                                    detail="Template parameter",
+                                    sort_text=f"0_{p_name}",
+                                )
+                            )
+
+        for name, definitions in self._symbol_table.definitions.items():
+            if not definitions or name in param_names:
+                continue
+            item = definitions[0].to_lsp_completion_item()
+            item.sort_text = f"1_{name}"
+            completions.append(item)
 
         has_leading_percent = False
         if 0 <= line < len(self.lines):
@@ -410,34 +762,89 @@ class LarkDocument:
             has_leading_percent = word_start > 0 and line_text[word_start - 1] == "%"
 
         for keyword in KEYWORDS:
-            completions.append(
-                keyword.to_lsp_completion_item(
-                    include_prefix=True,
-                    has_leading_percent=has_leading_percent,
-                ),
+            item = keyword.to_lsp_completion_item(
+                include_prefix=True,
+                has_leading_percent=has_leading_percent,
             )
+            item.sort_text = f"2_{keyword.name}"
+            completions.append(item)
 
         return completions
 
     def get_hover_info(self, line: int, column: int) -> Hover | None:
-        """Get hover information for the symbol at the given position."""
+        """Get hover information for the symbol or import path at the given position."""
+        # 1. Hover over %import module path
+        import_path_hit = self.get_import_path_at_position(line, column)
+        if import_path_hit is not None and self._workspace_index is not None:
+            imp_node, lsp_range = import_path_hit
+            resolved, target_doc = self._workspace_index.resolve_import_module(
+                self, imp_node.path
+            )
+            if target_doc is not None:
+                n_rules = len(target_doc._symbol_table.get_rule_definitions())
+                n_terms = len(target_doc._symbol_table.get_terminal_definitions())
+                kind_label = (
+                    "Lark standard library grammar"
+                    if resolved.is_stdlib
+                    else "Workspace grammar"
+                )
+                filename = (
+                    resolved.target_path.name
+                    if resolved.target_path is not None
+                    else imp_node.path
+                )
+                md = (
+                    f"**Module `{imp_node.path}`** ({kind_label})\n\n"
+                    f"* File: `{filename}`\n"
+                    f"* Exports: {n_rules} rules, {n_terms} terminals"
+                )
+                return Hover(
+                    contents=MarkupContent(kind=MarkupKind.Markdown, value=md),
+                    range=lsp_range,
+                )
+
         symbol_info = self.get_symbol_at_position(line, column)
 
         if symbol_info is None:
             return None
 
         symbol_name, start_column, end_column = symbol_info
+        hover_range = Range(
+            start=Position(line=line, character=start_column),
+            end=Position(line=line, character=end_column),
+        )
 
         symbol = self._resolve_definition_at(symbol_name, line, column)
         if symbol is None:
             return None
 
-        return symbol.to_lsp_hover_info(
-            range_=Range(
-                start=Position(line=line, character=start_column),
-                end=Position(line=line, character=end_column),
+        # 2. Cross-file imported symbol hover with real CST snippet
+        if (
+            self._workspace_index is not None
+            and bool(symbol.directives & Directives.IMPORTED)
+            and isinstance(symbol.ast_node, Import)
+        ):
+            origin = self._workspace_index.resolve_symbol_origin(
+                self, symbol_name, prefer_imported=True
             )
-        )
+            if origin is not None and origin[0].uri != self.uri:
+                origin_doc, origin_def = origin
+                module_path = symbol.ast_node.path
+                filename = (
+                    origin_doc._source_path.name
+                    if origin_doc._source_path is not None
+                    else origin_doc.uri
+                )
+                extra_lines = [f"* Imported from `{module_path}` (`{filename}`)"]
+                if origin_def.name != symbol_name:
+                    extra_lines.append(f"* Aliased locally from `{origin_def.name}`")
+                md = f"{origin_def.documentation}\n\n---\n\n" + "\n".join(extra_lines)
+                return Hover(
+                    contents=MarkupContent(kind=MarkupKind.Markdown, value=md),
+                    range=hover_range,
+                )
+
+        return symbol.to_lsp_hover_info(range_=hover_range)
 
     def _get_formatter_config(self, options: FormattingOptions) -> FormatterConfig:
         """Discover project formatter config and apply LSP editor options."""

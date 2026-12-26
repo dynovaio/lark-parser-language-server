@@ -12,6 +12,14 @@ project:
     - "**.ipynb_checkpoints"
   toc:
     - file: README.md
+      title: Overview
+    - file: docs/features.md
+      title: LSP Features
+    - file: docs/integrations.md
+      title: Usage & Integrations
     - file: CONTRIBUTING.md
+      title: Contributing
     - file: CODE_OF_CONDUCT.md
+      title: Code of Conduct
     - file: CHANGELOG.md
+      title: Changelog

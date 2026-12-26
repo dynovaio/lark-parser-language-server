@@ -22,17 +22,31 @@ editors.
 
 The language server provides the following LSP features:
 
-* **Diagnostics**: Syntax error detection and undefined symbol validation
-* **Code Completion**: Intelligent suggestions for rules, terminals, and
-keywords
-* **Hover Information**: Documentation and type information on hover
-* **Go to Definition**: Navigate to rule and terminal definitions
-* **Find References**: Locate all usages of symbols
+* **Diagnostics**: Syntax error detection, undefined symbol validation, and
+  multi-file runtime validation backed by open in-memory buffers
+* **Code Completion**: Context-aware suggestions for rules, terminals,
+  template parameters, directives, and `%import` module paths/symbols
+* **Hover Information**: Formatted CST documentation cards via
+  `lark-parser-formatter` (`format_fragment`), including imported and stdlib
+  grammars
+* **Go to Definition**: Cross-file navigation for rules, terminals, template
+  parameters, and `%import` module paths (including Lark stdlib)
+* **Find References**: Workspace-wide reference lookup across transitive
+  `%import` graphs (with alias tracking)
+* **Rename Symbol**: Safe single- and multi-file rename (`prepareRename` +
+  `rename`) preserving Lark `rule` vs `TERMINAL` casing and protecting stdlib
+* **CodeLens**: Reference counts and `overrides` / `extends` links to
+  imported base definitions
+* **Semantic Tokens**: Full and range contextual highlighting (rules,
+  terminals, parameters, tree aliases, namespaces, directives, operators)
+* **Folding Ranges**: AST-based folding for multiline definitions, grouped
+  `%import` blocks, comment blocks, `lark-fmt: off/on`, and `#region`
 * **Document Symbols**: Outline view with rules and terminals
-* **Semantic Analysis**: Advanced grammar validation
+* **Document Imports API**: Custom JSON-RPC request `lark/documentImports`
+  returning structured import trees for editor side views
 * **Formatting**: Full-document and range formatting powered by
-`lark-parser-formatter` (supports `.lark-formatter.toml` and
-`[tool.lark.format]` in `pyproject.toml`)
+  `lark-parser-formatter` (supports `.lark-formatter.toml` and
+  `[tool.lark.format]` in `pyproject.toml`)
 
 ## Requirements
 
@@ -70,7 +84,10 @@ lark-parser-language-server --tcp --host 127.0.0.1 --port 2087
 
 ## Docs
 
-Documentation is available at our [docs site ↗][docs:url].
+Documentation is available at our [docs site ↗][docs:url], including:
+
+* [LSP Features](docs/features.md)
+* [Usage & Integrations](docs/integrations.md)
 
 ## Release Notes
 

@@ -1,56 +1,57 @@
 # How to contribute to this project
 
 > If you are interested in contributing to the development and maintenance of
-> this package, it is recommended that you use [poetry](https://poetry.eustace.io)
-> for dependency management and [pyenv](https://github.com/pyenv/pyenv) for
-> python version management.
+> this package, please use [uv](https://docs.astral.sh/uv/) for dependency and
+> Python environment management.
 
 ## Environment
 
-Clone the project
+Clone the project:
 
 ```bash
 git clone https://gitlab.com/softbutterfly/open-source/lark-parser-language-server.git
 cd lark-parser-language-server
 ```
 
-Install the rquited python versions
+Install the dependencies (including dev tools):
 
 ```bash
-pyenv install $(cat .python-version)
+uv sync --all-groups
 ```
 
-Install the dependencies
+## Testing, linting, and type checking
+
+Use `uv` and the `poe` tasks defined in `pyproject.toml`:
 
 ```bash
-poetry env use $(head -n 1 .python-version)
-poetry install
+uv run ruff check src/ tests/ scripts/
+uv run ruff format --check src/ tests/ scripts/
+uv run ty check
+uv run pytest --cov=lark_parser_language_server --cov-report=term-missing
 ```
 
-## Testing and coverage
-
-You can run the tests with poetry
+To run the full test matrix across supported Python versions, use `tox`:
 
 ```bash
-poetry run pytest \
-    --cov lark_parser_language_server \
-    --cov-report xml:cobertura.xml \
-    --cov-report term  \
-    --junitxml report.xml
-poetry run coverage report
+uv run poe test:tox
 ```
 
-In case you want to run the tests in all versions you can use [`tox`](https://tox.readthedocs.io/en/latest/)
+To lint Markdown documentation and build the docs site:
+
+```bash
+uv run poe lint:docs
+uv run poe docs:build
+```
 
 ## Do you want to send a PR?
 
-Before making your first commit and submitting your pull request, run
+Before making your first commit and submitting your merge request, run:
 
 ```bash
-poetry run pre-commit install
+uv run pre-commit install
 ```
 
-Then do your commits on a regular basis.
+Then commit your changes following Conventional Commits.
 
 ## Code of Conduct
 

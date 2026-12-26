@@ -4,16 +4,26 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from lsprotocol.types import (
+    INITIALIZE,
+    TEXT_DOCUMENT_CODE_LENS,
     TEXT_DOCUMENT_COMPLETION,
     TEXT_DOCUMENT_DEFINITION,
     TEXT_DOCUMENT_DID_CHANGE,
     TEXT_DOCUMENT_DID_CLOSE,
     TEXT_DOCUMENT_DID_OPEN,
     TEXT_DOCUMENT_DOCUMENT_SYMBOL,
+    TEXT_DOCUMENT_FOLDING_RANGE,
     TEXT_DOCUMENT_FORMATTING,
     TEXT_DOCUMENT_HOVER,
+    TEXT_DOCUMENT_PREPARE_RENAME,
     TEXT_DOCUMENT_RANGE_FORMATTING,
     TEXT_DOCUMENT_REFERENCES,
+    TEXT_DOCUMENT_RENAME,
+    TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
+    TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE,
+    WORKSPACE_DID_CHANGE_CONFIGURATION,
+    WORKSPACE_DID_CHANGE_WATCHED_FILES,
+    WORKSPACE_DID_CHANGE_WORKSPACE_FOLDERS,
     CompletionItem,
     CompletionItemKind,
     CompletionList,
@@ -44,7 +54,10 @@ from lsprotocol.types import (
 
 from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
-from lark_parser_language_server.server import LarkLanguageServer
+from lark_parser_language_server.server import (
+    DOCUMENT_IMPORTS_METHOD,
+    LarkLanguageServer,
+)
 from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
 
 
@@ -80,6 +93,10 @@ class TestLarkLanguageServer:
 
         # Check all expected features are mapped
         expected_features = {
+            INITIALIZE,
+            WORKSPACE_DID_CHANGE_WORKSPACE_FOLDERS,
+            WORKSPACE_DID_CHANGE_CONFIGURATION,
+            WORKSPACE_DID_CHANGE_WATCHED_FILES,
             TEXT_DOCUMENT_DID_OPEN,
             TEXT_DOCUMENT_DID_CHANGE,
             TEXT_DOCUMENT_DID_CLOSE,
@@ -88,8 +105,15 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_DEFINITION,
             TEXT_DOCUMENT_REFERENCES,
             TEXT_DOCUMENT_DOCUMENT_SYMBOL,
+            TEXT_DOCUMENT_FOLDING_RANGE,
+            TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
+            TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE,
+            TEXT_DOCUMENT_PREPARE_RENAME,
+            TEXT_DOCUMENT_RENAME,
+            TEXT_DOCUMENT_CODE_LENS,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
+            DOCUMENT_IMPORTS_METHOD,
         }
 
         assert set(features_map.keys()) == expected_features
@@ -104,13 +128,14 @@ class TestLarkLanguageServer:
         mock_decorator = Mock()
         mock_feature.return_value = mock_decorator
 
-        _ = LarkLanguageServer()
+        server = LarkLanguageServer()
 
         # Should have called feature() for each feature
-        assert mock_feature.call_count == 10  # Number of features
+        expected_count = len(server._features_map)
+        assert mock_feature.call_count == expected_count
 
         # Should have called the decorator for each handler
-        assert mock_decorator.call_count == 10
+        assert mock_decorator.call_count == expected_count
 
     @patch.object(LarkLanguageServer, "publish_diagnostics")
     def test_publish_diagnostics_with_document(self, mock_publish):
@@ -369,15 +394,13 @@ class TestLarkLanguageServer:
         # Add mock document
         uri = "file:///test.lark"
         mock_document = Mock()
-        mock_symbol_info = ("rule1", 0, 5)
         mock_location = Location(
             uri=uri,
             range=Range(
                 start=Position(line=2, character=0), end=Position(line=2, character=5)
             ),
         )
-        mock_document.get_symbol_at_position.return_value = mock_symbol_info
-        mock_document.get_definition_location.return_value = mock_location
+        mock_document.get_definition_location_at.return_value = mock_location
         server.documents[uri] = mock_document
 
         params = TextDocumentPositionParams(
@@ -388,8 +411,7 @@ class TestLarkLanguageServer:
         result = handler(params)
 
         assert result == mock_location
-        mock_document.get_symbol_at_position.assert_called_once_with(0, 2)
-        mock_document.get_definition_location.assert_called_once_with("rule1")
+        mock_document.get_definition_location_at.assert_called_once_with(0, 2)
 
     def test_definition_handler_no_document(self):
         """Test definition handler when document doesn't exist."""
@@ -412,7 +434,7 @@ class TestLarkLanguageServer:
 
         uri = "file:///test.lark"
         mock_document = Mock()
-        mock_document.get_symbol_at_position.return_value = None
+        mock_document.get_definition_location_at.return_value = None
         server.documents[uri] = mock_document
 
         params = TextDocumentPositionParams(
@@ -423,8 +445,7 @@ class TestLarkLanguageServer:
         result = handler(params)
 
         assert result is None
-        mock_document.get_symbol_at_position.assert_called_once_with(0, 2)
-        mock_document.get_definition_location.assert_not_called()
+        mock_document.get_definition_location_at.assert_called_once_with(0, 2)
 
     def test_references_handler(self):
         """Test references handler."""
@@ -452,7 +473,6 @@ class TestLarkLanguageServer:
             ),
         ]
         mock_document.get_symbol_at_position.return_value = mock_symbol_info
-        mock_document.get_references.return_value = mock_references
         server.documents[uri] = mock_document
 
         params = ReferenceParams(
@@ -461,11 +481,18 @@ class TestLarkLanguageServer:
             context=ReferenceContext(include_declaration=False),
         )
 
-        result = handler(params)
+        with patch.object(
+            server.workspace_index,
+            "find_all_references",
+            return_value=mock_references,
+        ) as mock_find:
+            result = handler(params)
 
         assert result == mock_references
         mock_document.get_symbol_at_position.assert_called_once_with(0, 2)
-        mock_document.get_references.assert_called_once_with("rule1")
+        mock_find.assert_called_once_with(
+            mock_document, "rule1", include_declaration=False
+        )
 
     def test_references_handler_include_declaration(self):
         """Test references handler with include_declaration=True."""
@@ -480,22 +507,19 @@ class TestLarkLanguageServer:
             Location(
                 uri=uri,
                 range=Range(
+                    start=Position(line=0, character=0),
+                    end=Position(line=0, character=5),
+                ),
+            ),
+            Location(
+                uri=uri,
+                range=Range(
                     start=Position(line=1, character=0),
                     end=Position(line=1, character=5),
                 ),
             ),
         ]
-        mock_definition = Location(
-            uri=uri,
-            range=Range(
-                start=Position(line=0, character=0), end=Position(line=0, character=5)
-            ),
-        )
         mock_document.get_symbol_at_position.return_value = mock_symbol_info
-        mock_document.get_references.return_value = (
-            mock_references.copy()
-        )  # Return a copy to avoid mutation issues
-        mock_document.get_definition_location.return_value = mock_definition
         server.documents[uri] = mock_document
 
         params = ReferenceParams(
@@ -504,12 +528,17 @@ class TestLarkLanguageServer:
             context=ReferenceContext(include_declaration=True),
         )
 
-        result = handler(params)
+        with patch.object(
+            server.workspace_index,
+            "find_all_references",
+            return_value=mock_references,
+        ) as mock_find:
+            result = handler(params)
 
-        # Should include definition at the beginning, followed by references
-        expected = [mock_definition] + mock_references
-        assert result == expected
-        mock_document.get_definition_location.assert_called_once_with("rule1")
+        assert result == mock_references
+        mock_find.assert_called_once_with(
+            mock_document, "rule1", include_declaration=True
+        )
 
     def test_references_handler_no_document(self):
         """Test references handler when document doesn't exist."""
@@ -695,6 +724,113 @@ class TestLarkLanguageServer:
         mock_document.format_range.assert_called_once_with(
             range_=mock_range, options=formatting_options
         )
+
+    def test_folding_and_semantic_tokens_handlers(self):
+        """Test foldingRange and semanticTokens handlers for open and missing docs."""
+        from lsprotocol.types import (
+            FoldingRange,
+            FoldingRangeParams,
+            SemanticTokens,
+            SemanticTokensParams,
+            SemanticTokensRangeParams,
+        )
+
+        server = LarkLanguageServer()
+        missing = TextDocumentIdentifier(uri="file:///missing.lark")
+
+        assert (
+            server.folding_range_handler()(FoldingRangeParams(text_document=missing))
+            == []
+        )
+        assert server.semantic_tokens_full_handler()(
+            SemanticTokensParams(text_document=missing)
+        ) == SemanticTokens(data=[])
+        dummy_range = Range(
+            start=Position(line=0, character=0), end=Position(line=1, character=0)
+        )
+        assert server.semantic_tokens_range_handler()(
+            SemanticTokensRangeParams(text_document=missing, range=dummy_range)
+        ) == SemanticTokens(data=[])
+
+        uri = "file:///test.lark"
+        mock_doc = Mock()
+        mock_folds = [FoldingRange(start_line=0, end_line=2)]
+        mock_tokens = SemanticTokens(data=[0, 0, 5, 0, 1])
+        mock_doc.get_folding_ranges.return_value = mock_folds
+        mock_doc.get_semantic_tokens.return_value = mock_tokens
+        server.documents[uri] = mock_doc
+
+        ident = TextDocumentIdentifier(uri=uri)
+        assert (
+            server.folding_range_handler()(FoldingRangeParams(text_document=ident))
+            == mock_folds
+        )
+        assert (
+            server.semantic_tokens_full_handler()(
+                SemanticTokensParams(text_document=ident)
+            )
+            == mock_tokens
+        )
+        assert (
+            server.semantic_tokens_range_handler()(
+                SemanticTokensRangeParams(text_document=ident, range=dummy_range)
+            )
+            == mock_tokens
+        )
+        mock_doc.get_semantic_tokens.assert_called_with(range_=dummy_range)
+
+    def test_prepare_rename_rename_and_code_lens_handlers(self, tmp_path):
+        """Test prepareRename, rename, and codeLens handlers for missing and open docs."""
+        from lsprotocol.types import (
+            CodeLensParams,
+            PrepareRenameParams,
+            PrepareRenameResult_Type1,
+            RenameParams,
+            WorkspaceEdit,
+        )
+
+        server = LarkLanguageServer()
+        server.workspace_index.workspace_roots = [tmp_path]
+        missing = TextDocumentIdentifier(uri="file:///missing.lark")
+        pos = Position(line=0, character=1)
+
+        assert (
+            server.prepare_rename_handler()(
+                PrepareRenameParams(text_document=missing, position=pos)
+            )
+            is None
+        )
+        assert server.rename_handler()(
+            RenameParams(text_document=missing, position=pos, new_name="bar")
+        ) == WorkspaceEdit(changes={})
+        assert server.code_lens_handler()(CodeLensParams(text_document=missing)) == []
+
+        g_file = tmp_path / "g.lark"
+        g_src = 'start: foo\nfoo: "x"\n'
+        g_file.write_text(g_src, encoding="utf-8")
+        server.workspace_index.open_document(g_file.as_uri(), g_src)
+        ident = TextDocumentIdentifier(uri=g_file.as_uri())
+
+        prep = server.prepare_rename_handler()(
+            PrepareRenameParams(
+                text_document=ident, position=Position(line=1, character=1)
+            )
+        )
+        assert isinstance(prep, PrepareRenameResult_Type1)
+        assert prep.placeholder == "foo"
+
+        edit = server.rename_handler()(
+            RenameParams(
+                text_document=ident,
+                position=Position(line=1, character=1),
+                new_name="bar",
+            )
+        )
+        assert edit.changes is not None
+        assert g_file.as_uri() in edit.changes
+
+        lenses = server.code_lens_handler()(CodeLensParams(text_document=ident))
+        assert len(lenses) >= 1
 
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""
@@ -974,7 +1110,7 @@ class TestLarkLanguageServer:
         """Test definition handler when symbol_info is None."""
         # Set up mock document
         mock_document = MagicMock()
-        mock_document.get_symbol_at_position.return_value = None
+        mock_document.get_definition_location_at.return_value = None
 
         uri = "file:///test.lark"
         self.server.documents[uri] = mock_document
@@ -1030,10 +1166,9 @@ class TestLarkLanguageServer:
         """Test references handler including declaration when definition exists."""
         # Set up mock document
         mock_document = MagicMock()
-        mock_document.get_symbol_at_position.return_value = ("test_symbol", "rule")
-        mock_document.get_references.return_value = [MagicMock()]
+        mock_document.get_symbol_at_position.return_value = ("test_symbol", 0, 11)
         mock_definition = MagicMock()
-        mock_document.get_definition_location.return_value = mock_definition
+        mock_ref = MagicMock()
 
         uri = "file:///test.lark"
         self.server.documents[uri] = mock_document
@@ -1045,17 +1180,21 @@ class TestLarkLanguageServer:
         params.position.character = 0
         params.context.include_declaration = True
 
-        result = handler(params)
-        assert len(result) == 2  # references + definition
-        assert result[0] == mock_definition  # definition is inserted at the beginning
+        with patch.object(
+            self.server.workspace_index,
+            "find_all_references",
+            return_value=[mock_definition, mock_ref],
+        ):
+            result = handler(params)
+        assert len(result) == 2
+        assert result[0] == mock_definition
 
     def test_references_handler_include_declaration_no_definition(self):
         """Test references handler including declaration when no definition exists."""
         # Set up mock document
         mock_document = MagicMock()
-        mock_document.get_symbol_at_position.return_value = ("test_symbol", "rule")
-        mock_document.get_references.return_value = [MagicMock()]
-        mock_document.get_definition_location.return_value = None
+        mock_document.get_symbol_at_position.return_value = ("test_symbol", 0, 11)
+        mock_ref = MagicMock()
 
         uri = "file:///test.lark"
         self.server.documents[uri] = mock_document
@@ -1067,8 +1206,13 @@ class TestLarkLanguageServer:
         params.position.character = 0
         params.context.include_declaration = True
 
-        result = handler(params)
-        assert len(result) == 1  # only references, no definition to add
+        with patch.object(
+            self.server.workspace_index,
+            "find_all_references",
+            return_value=[mock_ref],
+        ):
+            result = handler(params)
+        assert len(result) == 1
 
 
 class TestLarkLanguageServerIntegration:

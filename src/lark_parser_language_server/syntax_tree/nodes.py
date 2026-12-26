@@ -234,6 +234,7 @@ class Declare(AstNode):
 
 class Import(AstNode):
     path: str
+    path_tokens: list[Token]
     symbols: list[Token]
     alias: Token | None = None
 
@@ -246,17 +247,20 @@ class Import(AstNode):
             parts = list(cast(list[Token], raw_path))
 
         if len(self._tree.children) == 1:
-            self.path = f"{dots}{'.'.join(str(part) for part in parts[:-1])}"
+            self.path_tokens = list(parts[:-1])
+            self.path = f"{dots}{'.'.join(str(part) for part in self.path_tokens)}"
             self.symbols = [parts[-1]]
             return
 
         if len(self._tree.children) == 2 and isinstance(self._tree.children[1], Token):
-            self.path = f"{dots}{'.'.join(str(part) for part in parts[:-1])}"
+            self.path_tokens = list(parts[:-1])
+            self.path = f"{dots}{'.'.join(str(part) for part in self.path_tokens)}"
             self.symbols = [parts[-1]]
             self.alias = cast(Token, self._tree.children[1])
             return
 
-        self.path = f"{dots}{'.'.join(str(part) for part in parts)}"
+        self.path_tokens = list(parts)
+        self.path = f"{dots}{'.'.join(str(part) for part in self.path_tokens)}"
         self.symbols = cast(list[Token], self._tree.children[1])
 
     def __repr__(self) -> str:
