@@ -84,7 +84,10 @@ lark-parser-language-server --tcp --host 127.0.0.1 --port 2087
 
 ## Docs
 
-Documentation is available at our [docs site ↗][docs:url].
+Documentation is available at our [docs site ↗][docs:url], including:
+
+* [LSP Features](docs/features.md)
+* [Usage & Integrations](docs/integrations.md)
 
 ## Release Notes
 
