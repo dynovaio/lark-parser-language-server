@@ -1,6 +1,7 @@
 .*
 !.bandit
 !.coveragerc
+!.codacy.yml
 !.dockerignore
 !.editorconfig
 !.env.template
