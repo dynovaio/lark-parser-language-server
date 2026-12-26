@@ -226,6 +226,16 @@
   * Semantic analysis
   * Formatting
 
+## v0.6.0 (2026-12-26)
+
+### Code Refactoring
+
+- **portal**: sync myst-lightbox.mjs with lark-parser-formatter
+
+### Features
+
+- **lsp**: add folding, semantic tokens, multi-file workspace, rename, CodeLens, and documentImports
+
 ## v0.5.1 (2026-12-24)
 
 ### Bug Fixes
