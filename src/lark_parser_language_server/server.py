@@ -70,7 +70,9 @@ from pygls.exceptions import JsonRpcInvalidParams
 from pygls.server import LanguageServer
 
 from lark_parser_language_server import __version__
+from lark_parser_language_server.analysis.aliases import compute_document_aliases
 from lark_parser_language_server.code_lens import compute_code_lenses
+from lark_parser_language_server.codegen.transformer_gen import generate_python_stubs
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.playground.runner import PlaygroundRunner
 from lark_parser_language_server.refactoring.actions import execute_refactoring
@@ -92,6 +94,8 @@ RAILROAD_MODEL_METHOD = "lark/railroadModel"
 DEPENDENCY_GRAPH_METHOD = "lark/dependencyGraph"
 LALR_STATE_GRAPH_METHOD = "lark/lalrStateGraph"
 PARSE_PREVIEW_METHOD = "lark/parsePreview"
+DOCUMENT_ALIASES_METHOD = "lark/documentAliases"
+GENERATE_PYTHON_STUBS_METHOD = "lark/generatePythonStubs"
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +268,8 @@ class LarkLanguageServer(LanguageServer):
             DEPENDENCY_GRAPH_METHOD: self.dependency_graph_handler(),
             LALR_STATE_GRAPH_METHOD: self.lalr_state_graph_handler(),
             PARSE_PREVIEW_METHOD: self.parse_preview_handler(),
+            DOCUMENT_ALIASES_METHOD: self.document_aliases_handler(),
+            GENERATE_PYTHON_STUBS_METHOD: self.generate_python_stubs_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -860,6 +866,62 @@ class LarkLanguageServer(LanguageServer):
             )
 
         return _parse_preview
+
+    def document_aliases_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _document_aliases(params: Any) -> dict[str, Any]:
+            """Return tree-node and alias API for ``lark/documentAliases``."""
+            plain_params, doc = self._require_open_document(params)
+            include_imported = bool(
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", True
+                )
+            )
+            keep_all_tokens = bool(
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            return compute_document_aliases(
+                self.workspace_index,
+                doc,
+                include_imported=include_imported,
+                keep_all_tokens=keep_all_tokens,
+            )
+
+        return _document_aliases
+
+    def generate_python_stubs_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _generate_python_stubs(params: Any) -> dict[str, Any]:
+            """Generate typed Python stubs for ``lark/generatePythonStubs``."""
+            plain_params, doc = self._require_open_document(params)
+            style = _extract_param(plain_params, "style", "style", "transformer")
+            class_name = _extract_param(plain_params, "className", "class_name", None)
+            include_imported = bool(
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", True
+                )
+            )
+            keep_all_tokens = bool(
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            include_docstrings = bool(
+                _extract_param(
+                    plain_params, "includeDocstrings", "include_docstrings", True
+                )
+            )
+            return generate_python_stubs(
+                self.workspace_index,
+                doc,
+                style=str(style) if isinstance(style, str) else "transformer",
+                class_name=(
+                    str(class_name)
+                    if isinstance(class_name, str) and class_name
+                    else None
+                ),
+                include_imported=include_imported,
+                keep_all_tokens=keep_all_tokens,
+                include_docstrings=include_docstrings,
+            )
+
+        return _generate_python_stubs
 
     def document_formatting_handler(
         self,
