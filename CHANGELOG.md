@@ -226,6 +226,21 @@
   * Semantic analysis
   * Formatting
 
+## v0.7.0 (2026-12-27)
+
+### Bug Fixes
+
+- **refactoring**: harden comment stripping, lexer search, dict ranges, hash suppression, and re-export scan
+- **document**: add future annotations for Python 3.11-3.13 compatibility
+
+### Code Refactoring
+
+- reduce cyclomatic complexity and fix stale scheduler callback race
+
+### Features
+
+- **lsp**: add two-phase scheduler, LALR(1) analyzer, static linter, improvements, and AST refactorings
+
 ## v0.6.0 (2026-12-26)
 
 ### Code Refactoring
