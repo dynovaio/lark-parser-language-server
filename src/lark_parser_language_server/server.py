@@ -83,6 +83,9 @@ from lark_parser_language_server.refactoring.quick_fixes import compute_code_act
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
 from lark_parser_language_server.scheduler import TwoPhaseAnalysisScheduler
 from lark_parser_language_server.semantic_tokens import SEMANTIC_TOKENS_LEGEND
+from lark_parser_language_server.tools.sentence_generator import (
+    generate_sample_sentences,
+)
 from lark_parser_language_server.visualization.graphs import (
     build_dependency_graph,
     build_lalr_state_graph,
@@ -100,6 +103,7 @@ PARSE_PREVIEW_METHOD = "lark/parsePreview"
 DOCUMENT_ALIASES_METHOD = "lark/documentAliases"
 GENERATE_PYTHON_STUBS_METHOD = "lark/generatePythonStubs"
 GENERATE_STANDALONE_METHOD = "lark/generateStandalone"
+GENERATE_SENTENCES_METHOD = "lark/generateSentences"
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +279,7 @@ class LarkLanguageServer(LanguageServer):
             DOCUMENT_ALIASES_METHOD: self.document_aliases_handler(),
             GENERATE_PYTHON_STUBS_METHOD: self.generate_python_stubs_handler(),
             GENERATE_STANDALONE_METHOD: self.generate_standalone_handler(),
+            GENERATE_SENTENCES_METHOD: self.generate_sentences_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -963,6 +968,70 @@ class LarkLanguageServer(LanguageServer):
             )
 
         return _generate_standalone
+
+    def generate_sentences_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _generate_sentences(params: Any) -> dict[str, Any]:
+            """Generate sample input sentences for ``lark/generateSentences``."""
+            plain_params, doc = self._require_open_document(params)
+            start_rule = _extract_param(plain_params, "startRule", "start_rule", None)
+            count = _extract_param(plain_params, "count", "count", 10)
+            max_depth = _extract_param(plain_params, "maxDepth", "max_depth", 15)
+            max_repeat = _extract_param(plain_params, "maxRepeat", "max_repeat", 3)
+            convergence_factor = _extract_param(
+                plain_params, "convergenceFactor", "convergence_factor", 0.6
+            )
+            seed = _extract_param(plain_params, "seed", "seed", None)
+            join_with = _extract_param(plain_params, "joinWith", "join_with", None)
+            ascii_only = bool(
+                _extract_param(plain_params, "asciiOnly", "ascii_only", True)
+            )
+            verify_parse = bool(
+                _extract_param(plain_params, "verifyParse", "verify_parse", True)
+            )
+            include_invalid = bool(
+                _extract_param(plain_params, "includeInvalid", "include_invalid", False)
+            )
+            return generate_sample_sentences(
+                self.workspace_index,
+                doc,
+                start_rule=(
+                    str(start_rule)
+                    if isinstance(start_rule, str) and start_rule
+                    else None
+                ),
+                count=(
+                    int(count)
+                    if isinstance(count, int) and not isinstance(count, bool)
+                    else 10
+                ),
+                max_depth=(
+                    int(max_depth)
+                    if isinstance(max_depth, int) and not isinstance(max_depth, bool)
+                    else 15
+                ),
+                max_repeat=(
+                    int(max_repeat)
+                    if isinstance(max_repeat, int) and not isinstance(max_repeat, bool)
+                    else 3
+                ),
+                convergence_factor=(
+                    float(convergence_factor)
+                    if isinstance(convergence_factor, (int, float))
+                    and not isinstance(convergence_factor, bool)
+                    else 0.6
+                ),
+                seed=(
+                    int(seed)
+                    if isinstance(seed, int) and not isinstance(seed, bool)
+                    else None
+                ),
+                join_with=str(join_with) if isinstance(join_with, str) else None,
+                ascii_only=ascii_only,
+                verify_parse=verify_parse,
+                include_invalid=include_invalid,
+            )
+
+        return _generate_sentences
 
     def document_formatting_handler(
         self,
