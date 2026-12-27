@@ -226,6 +226,21 @@
   * Semantic analysis
   * Formatting
 
+## v0.9.0 (2026-12-27)
+
+### Code Refactoring
+
+- **server**: extract open-document validation helper for custom handlers
+- **playground**: reuse shared range serializer helper
+- **visualization**: unify range serialization and decompose graph/railroad helpers
+
+### Features
+
+- **debugger,docs**: add interactive LALR(1) stepping debugger and document endpoints
+- **sentences**: add convergence-weighted sample sentence generator with FSM cascade
+- **codegen**: add standalone Python parser and pure-JSON LALR exporter
+- **aliases,codegen**: add tree-node alias index and typed Python stub generator
+
 ## v0.8.0 (2026-12-27)
 
 ### Bug Fixes
