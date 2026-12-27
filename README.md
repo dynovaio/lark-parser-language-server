@@ -45,8 +45,18 @@ The language server provides the following LSP features:
   `%import` graphs (with alias tracking)
 * **Rename Symbol**: Safe single- and multi-file rename (`prepareRename` +
   `rename`) preserving Lark `rule` vs `TERMINAL` casing and protecting stdlib
-* **CodeLens**: Reference counts and `overrides` / `extends` links to
-  imported base definitions
+* **CodeLens**: Reference counts, `overrides` / `extends` links to imported
+  base definitions, and optional `▶ Test Rule` playground lenses
+  (`lark.codeLens.playground.enabled`, disabled by default)
+* **Visualization Models**: Custom JSON-RPC endpoints `lark/railroadModel`
+  (normalized EBNF syntax diagram trees with template expansion and separator
+  loop folding), `lark/dependencyGraph` (directed symbol/import graph with
+  Tarjan SCC cycle detection), and `lark/lalrStateGraph` (deterministic LALR(1)
+  state/conflict graph)
+* **Live Playground Runner**: Custom JSON-RPC request `lark/parsePreview`
+  executing Lark (`earley`/`lalr`) against in-memory buffers with LRU caching,
+  timeout isolation, `_ambig` ambiguity forests, token streams, and reverse
+  `grammarLocation` mapping
 * **Semantic Tokens**: Full and range contextual highlighting (rules,
   terminals, parameters, tree aliases, namespaces, directives, operators)
 * **Folding Ranges**: AST-based folding for multiline definitions, grouped
