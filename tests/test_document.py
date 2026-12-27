@@ -90,7 +90,7 @@ class TestLarkDocument:
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
 
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_error(self, mock_lark):
         """Test load document grammar error handling."""
         mock_lark.side_effect = LarkError("Grammar error")
@@ -100,7 +100,7 @@ class TestLarkDocument:
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
 
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_uses_fs_path(self, mock_lark):
         """Test file:// URIs are resolved to filesystem paths for Lark."""
         LarkDocument("file:///home/user/project/main.lark", SIMPLE_GRAMMAR)
@@ -110,8 +110,8 @@ class TestLarkDocument:
             "/home/user/project/main.lark"
         )
 
-    @patch("lark_parser_language_server.document.logger.warning")
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("logging.Logger.warning")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_non_file_uri_omits_source_path(
         self, mock_lark, mock_warning
     ):
@@ -644,7 +644,7 @@ class TestPhase2SemanticFixes:
 
     def test_b4_duplicate_tree_aliases_do_not_error_or_pollute_document_symbols(self):
         """Test repeated -> alias labels across rules/alternatives are valid and non-symbols."""
-        source = 'start: expr\nexpr: "1" -> lit\n    | "2" -> lit\nother: "3" -> lit\n'
+        source = 'start: expr | other\nexpr: "1" -> lit\n    | "2" -> lit\nother: "3" -> lit\n'
         doc = LarkDocument("file:///aliases.lark", source)
 
         assert doc.get_diagnostics() == []
@@ -769,3 +769,86 @@ class TestPhase2SemanticFixes:
         declared_start = '%declare start\nhelper: "ok"\n'
         doc_start = LarkDocument("file:///declared_start.lark", declared_start)
         assert doc_start.get_diagnostics() == []
+
+    def test_snapshot_fallback_and_format_range_and_import_completions(self, tmp_path):
+        """Test snapshot preservation, format_range edge cases, and import completions."""
+        lib = tmp_path / "mylib.lark"
+        lib.write_text('TOK: "t"\n', encoding="utf-8")
+        main = tmp_path / "main.lark"
+        valid_src = "%import .mylib.TOK\nstart: TOK\n"
+        main.write_text(valid_src, encoding="utf-8")
+
+        from lark_parser_language_server.workspace import WorkspaceIndex
+
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        good_doc = idx.open_document(main.as_uri(), valid_src)
+
+        # Broken edit with no recovered definitions preserves previous valid snapshot
+        bad_doc = LarkDocument(main.as_uri(), "@@@\n", workspace_index=idx)
+        bad_doc.apply_fallback_snapshot(good_doc)
+        assert bad_doc._effective_ast() is good_doc._ast
+        assert bad_doc._effective_symbol_table() is good_doc._symbol_table
+        bad_doc.apply_fallback_snapshot(None)  # no-op
+
+        # Valid edit clears fallback snapshot
+        good_doc.apply_fallback_snapshot(bad_doc)
+        assert good_doc._fallback_ast is None
+
+        # Format & format_range on empty document return []
+        empty = LarkDocument("file:///empty.lark", "")
+        opts = FormattingOptions(
+            tab_size=4, insert_spaces=True, insert_final_newline=False
+        )
+        assert empty.format(opts) == []
+        assert empty.format_range(Range(Position(0, 0), Position(0, 0)), opts) == []
+
+        # Unchanged formatted text with insert_final_newline=False returns []
+        clean = LarkDocument("file:///clean.lark", 'start : "a"')
+        assert clean.format(opts) == []
+
+        # format_range ending at column 0 of next line covers only previous line
+        multi = LarkDocument("file:///multi.lark", 'a: "1"\nb: "2"\n')
+        edits = multi.format_range(
+            Range(Position(0, 0), Position(1, 0)),
+            FormattingOptions(tab_size=4, insert_spaces=True),
+        )
+        assert isinstance(edits, list)
+
+        # Completions inside %import list exclude already-listed symbols
+        list_doc = LarkDocument(
+            main.as_uri(),
+            "%import common (WS, )\n",
+            workspace_index=idx,
+            validate_runtime=False,
+        )
+        labels = [c.label for c in list_doc.get_completions(0, 20)]
+        assert "NUMBER" in labels
+        assert "WS" not in labels
+
+        # Completions with trailing dot resolve module symbols
+        dot_doc = LarkDocument(
+            main.as_uri(),
+            "%import common.\n",
+            workspace_index=idx,
+            validate_runtime=False,
+        )
+        dot_labels = [c.label for c in dot_doc.get_completions(0, 15)]
+        assert "WS" in dot_labels
+
+        # Hover on import path & aliased imported symbol shows module info
+        imp_doc = LarkDocument(
+            main.as_uri(),
+            "%import .mylib.TOK -> MY_TOK\nstart: MY_TOK\n",
+            workspace_index=idx,
+        )
+        mod_hover = imp_doc.get_hover_info(0, 10)
+        assert mod_hover is not None
+        assert "mylib" in mod_hover.contents.value
+        alias_hover = imp_doc.get_hover_info(0, 24)
+        assert alias_hover is not None
+        assert "Aliased locally from `TOK`" in alias_hover.contents.value
+
+        # Cursor on non-symbol returns None for hover and go_to_definition
+        assert imp_doc.get_hover_info(0, 0) is None
+        assert imp_doc.get_definition_location_at(0, 0) is None
+        assert imp_doc.get_definition_location_at(0, 16) is not None  # ORIG in alias

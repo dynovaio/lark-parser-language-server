@@ -92,6 +92,24 @@ test:
     - if: $CI_COMMIT_BRANCH == "master"
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
 
+test:py311:
+  stage: quality
+  image: python:3.11
+  before_script:
+    - pip install --no-cache-dir uv
+    - uv sync --frozen --all-groups
+  script:
+    - uv run pytest
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_COMMIT_MESSAGE =~ /^(chore\(release\)|bump):/
+      when: never
+    - if: $CI_COMMIT_BRANCH == "develop" && $CI_COMMIT_MESSAGE =~ /^(chore\(release\)|bump):/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+
 # ---------------------------------------------------------------------------- #
 # STAGE 2: PACKAGE (DEV PRE-RELEASE / MASTER VALIDATION / TAG DIST)            #
 # ---------------------------------------------------------------------------- #
@@ -100,6 +118,7 @@ package:dev:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
       artifacts: true
   before_script:
@@ -122,6 +141,7 @@ package:validate:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
   before_script:
     - pip install --no-cache-dir uv
@@ -138,6 +158,7 @@ package:tag:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
   before_script:
     - pip install --no-cache-dir uv

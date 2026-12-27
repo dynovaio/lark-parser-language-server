@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
 import lark
@@ -225,8 +225,16 @@ class WorkspaceIndex:
     workspace_roots: list[Path]
     import_paths: list[str]
     code_lens_references_enabled: bool
+    code_lens_improvements_enabled: bool
+    analysis_parser: Literal["earley", "lalr", "both"]
+    analysis_start_rules: list[str]
+    diagnostics_debounce_ms: int
+    model_debounce_ms: int
+    dismissed_improvements: dict[str, set[str]]
+    format_settings: dict[str, Any]
     open_documents: dict[str, LarkDocument]
     _disk_cache: dict[Path, tuple[int, LarkDocument]]
+    _loading_paths: set[Path]
     resolver: ImportResolver
 
     def __init__(
@@ -238,8 +246,16 @@ class WorkspaceIndex:
         self.workspace_roots = [p.resolve() for p in (workspace_roots or [])]
         self.import_paths = list(import_paths or [])
         self.code_lens_references_enabled = code_lens_references_enabled
+        self.code_lens_improvements_enabled = False
+        self.analysis_parser = "earley"
+        self.analysis_start_rules = ["start"]
+        self.diagnostics_debounce_ms = 100
+        self.model_debounce_ms = 300
+        self.dismissed_improvements = {}
+        self.format_settings = {}
         self.open_documents = {}
         self._disk_cache = {}
+        self._loading_paths = set()
         self.resolver = ImportResolver(self)
 
     def _get_open_document_by_path(self, path: Path) -> LarkDocument | None:
@@ -254,11 +270,19 @@ class WorkspaceIndex:
         """Return True if an open buffer corresponds to ``path``."""
         return self._get_open_document_by_path(path) is not None
 
-    def open_document(self, uri: str, text: str) -> LarkDocument:
+    def open_document(
+        self,
+        uri: str,
+        text: str,
+        *,
+        previous_doc: LarkDocument | None = None,
+    ) -> LarkDocument:
         """Create and register an open document."""
         from lark_parser_language_server.document import LarkDocument
 
         doc = LarkDocument(uri, text, workspace_index=self, validate_runtime=True)
+        if previous_doc is not None:
+            doc.apply_fallback_snapshot(previous_doc)
         self.open_documents[uri] = doc
         return doc
 
@@ -321,14 +345,21 @@ class WorkspaceIndex:
             self._disk_cache.pop(resolved, None)
             return None
 
+        if resolved in self._loading_paths:
+            return None
+
         from lark_parser_language_server.document import LarkDocument
 
-        doc = LarkDocument(
-            _path_to_uri(resolved),
-            source,
-            workspace_index=self,
-            validate_runtime=False,
-        )
+        self._loading_paths.add(resolved)
+        try:
+            doc = LarkDocument(
+                _path_to_uri(resolved),
+                source,
+                workspace_index=self,
+                validate_runtime=False,
+            )
+        finally:
+            self._loading_paths.discard(resolved)
         self._disk_cache[resolved] = (mtime_ns, doc)
         return doc
 

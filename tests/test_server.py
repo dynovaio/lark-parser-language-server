@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from lsprotocol.types import (
     INITIALIZE,
+    TEXT_DOCUMENT_CODE_ACTION,
     TEXT_DOCUMENT_CODE_LENS,
     TEXT_DOCUMENT_COMPLETION,
     TEXT_DOCUMENT_DEFINITION,
@@ -56,6 +57,8 @@ from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
     DOCUMENT_IMPORTS_METHOD,
+    DOCUMENT_IMPROVEMENTS_METHOD,
+    REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
 )
 from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
@@ -111,9 +114,12 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_PREPARE_RENAME,
             TEXT_DOCUMENT_RENAME,
             TEXT_DOCUMENT_CODE_LENS,
+            TEXT_DOCUMENT_CODE_ACTION,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
             DOCUMENT_IMPORTS_METHOD,
+            DOCUMENT_IMPROVEMENTS_METHOD,
+            REFACTORING_EDITS_METHOD,
         }
 
         assert set(features_map.keys()) == expected_features
@@ -831,6 +837,188 @@ class TestLarkLanguageServer:
 
         lenses = server.code_lens_handler()(CodeLensParams(text_document=ident))
         assert len(lenses) >= 1
+
+    def test_code_action_and_apply_settings_coverage(self, tmp_path):
+        """Test codeAction handler and full Phase 2 _apply_settings coverage."""
+        from lsprotocol.types import CodeActionContext, CodeActionParams
+
+        server = LarkLanguageServer()
+        assert (
+            server.code_action_handler()(
+                CodeActionParams(
+                    text_document=TextDocumentIdentifier(uri="file:///missing.lark"),
+                    range=Range(Position(0, 0), Position(0, 0)),
+                    context=CodeActionContext(diagnostics=[]),
+                )
+            )
+            == []
+        )
+
+        changed = server._apply_settings(
+            {
+                "lark": {
+                    "analysis": {
+                        "parser": "both",
+                        "startRules": ["program"],
+                        "diagnosticsDebounce": 50,
+                        "modelDebounce": 150,
+                    },
+                    "codeLens": {
+                        "references": {"enabled": True},
+                        "improvements": {"enabled": False},
+                    },
+                    "improvements": {"dismissed": {"file:///a.lark": ["id1"]}},
+                    "format": {"alignColons": "none"},
+                }
+            }
+        )
+        assert changed is True
+        assert server.workspace_index.analysis_parser == "both"
+        assert server.workspace_index.analysis_start_rules == ["program"]
+        assert server.workspace_index.diagnostics_debounce_ms == 50
+        assert server.workspace_index.model_debounce_ms == 150
+        assert server.workspace_index.code_lens_improvements_enabled is False
+        assert server.workspace_index.dismissed_improvements == {
+            "file:///a.lark": {"id1"}
+        }
+        assert server.workspace_index.format_settings == {"alignColons": "none"}
+
+        g_file = tmp_path / "ca.lark"
+        src = "program: NUMBER\n"
+        g_file.write_text(src, encoding="utf-8")
+        server.workspace_index.open_document(g_file.as_uri(), src)
+        actions = server.code_action_handler()(
+            CodeActionParams(
+                text_document=TextDocumentIdentifier(uri=g_file.as_uri()),
+                range=Range(Position(0, 9), Position(0, 15)),
+                context=CodeActionContext(
+                    diagnostics=server.documents[g_file.as_uri()].get_diagnostics()
+                ),
+            )
+        )
+        assert any("Import 'NUMBER'" in a.title for a in actions)
+
+    def test_refactoring_edits_and_parse_lsp_range_edge_cases(self, tmp_path):
+        """Test refactoring_edits_handler validation errors and object payload parsing."""
+        from types import SimpleNamespace
+
+        from pygls.exceptions import JsonRpcInvalidParams
+
+        from lark_parser_language_server.server import _parse_lsp_range
+
+        assert _parse_lsp_range(None) == Range(Position(0, 0), Position(0, 0))
+        obj_rng = _parse_lsp_range(
+            SimpleNamespace(
+                start=SimpleNamespace(line=2, character=1),
+                end=SimpleNamespace(line=2, character=6),
+            )
+        )
+        assert obj_rng == Range(Position(2, 1), Position(2, 6))
+
+        server = LarkLanguageServer()
+        handler = server.refactoring_edits_handler()
+
+        with pytest.raises(JsonRpcInvalidParams, match="not open"):
+            handler({"textDocument": {"uri": "file:///missing.lark"}})
+
+        g_file = tmp_path / "ref_srv.lark"
+        src = 'start: "a" "b" | "a" "c"\n'
+        g_file.write_text(src, encoding="utf-8")
+        server.workspace_index.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams, match="Missing 'action'"):
+            handler({"textDocument": {"uri": g_file.as_uri()}})
+
+        res = handler(
+            SimpleNamespace(
+                textDocument=SimpleNamespace(uri=g_file.as_uri()),
+                action="left_factor",
+                range=SimpleNamespace(
+                    start=SimpleNamespace(line=0, character=0),
+                    end=SimpleNamespace(line=0, character=5),
+                ),
+                options=None,
+            )
+        )
+        assert res.changes is not None
+
+    def test_maybe_refresh_code_lenses_handles_support_and_transport_error(
+        self, mocker
+    ):
+        """Verify workspace/codeLens/refresh fires when supported and tolerates errors."""
+        from types import SimpleNamespace
+
+        server = LarkLanguageServer()
+        mocker.patch.object(
+            LarkLanguageServer,
+            "client_capabilities",
+            new_callable=mocker.PropertyMock,
+            return_value=SimpleNamespace(
+                workspace=SimpleNamespace(
+                    code_lens=SimpleNamespace(refresh_support=True)
+                )
+            ),
+        )
+        send_mock = mocker.patch.object(server.lsp, "send_request")
+        server._maybe_refresh_code_lenses()
+        send_mock.assert_called_once()
+
+        send_mock.side_effect = RuntimeError("transport closed")
+        server._maybe_refresh_code_lenses()  # must not raise
+
+    def test_initialize_and_workspace_folder_changes_and_revalidate(
+        self, tmp_path, mocker
+    ):
+        """Cover initialize, didChangeWorkspaceFolders, and _revalidate_all_open_documents."""
+        from lsprotocol.types import (
+            ClientCapabilities,
+            DidChangeWorkspaceFoldersParams,
+            InitializeParams,
+            WorkspaceFolder,
+            WorkspaceFoldersChangeEvent,
+        )
+
+        server = LarkLanguageServer()
+        f1 = tmp_path / "ws1"
+        f2 = tmp_path / "ws2"
+        f1.mkdir()
+        f2.mkdir()
+        server.initialize_handler()(
+            InitializeParams(
+                capabilities=ClientCapabilities(),
+                workspace_folders=[WorkspaceFolder(uri=f1.as_uri(), name="ws1")],
+                initialization_options={
+                    "lark": {"codeLens": {"improvements": {"enabled": True}}}
+                },
+            )
+        )
+        assert server.workspace_index.workspace_roots == [f1]
+        assert server.workspace_index.code_lens_improvements_enabled is True
+
+        server.did_change_workspace_folders_handler()(
+            DidChangeWorkspaceFoldersParams(
+                event=WorkspaceFoldersChangeEvent(
+                    added=[WorkspaceFolder(uri=f2.as_uri(), name="ws2")],
+                    removed=[WorkspaceFolder(uri=f1.as_uri(), name="ws1")],
+                )
+            )
+        )
+        assert server.workspace_index.workspace_roots == [f2]
+
+        # Initialize with root_uri fallback
+        server.initialize_handler()(
+            InitializeParams(capabilities=ClientCapabilities(), root_uri=f1.as_uri())
+        )
+        assert server.workspace_index.workspace_roots == [f1]
+
+        # Revalidate skips exclude_uri
+        pub = mocker.patch.object(server, "_publish_diagnostics")
+        g1 = f1 / "a.lark"
+        g2 = f1 / "b.lark"
+        server.workspace_index.open_document(g1.as_uri(), 'start: "a"\n')
+        server.workspace_index.open_document(g2.as_uri(), 'start: "b"\n')
+        server._revalidate_all_open_documents(exclude_uri=g1.as_uri())
+        pub.assert_called_once_with(g2.as_uri())
 
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""

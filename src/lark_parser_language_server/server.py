@@ -4,6 +4,7 @@ from typing import Any
 
 from lsprotocol.types import (
     INITIALIZE,
+    TEXT_DOCUMENT_CODE_ACTION,
     TEXT_DOCUMENT_CODE_LENS,
     TEXT_DOCUMENT_COMPLETION,
     TEXT_DOCUMENT_DEFINITION,
@@ -20,9 +21,14 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_RENAME,
     TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
     TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE,
+    WORKSPACE_CODE_LENS_REFRESH,
     WORKSPACE_DID_CHANGE_CONFIGURATION,
     WORKSPACE_DID_CHANGE_WATCHED_FILES,
     WORKSPACE_DID_CHANGE_WORKSPACE_FOLDERS,
+    CodeAction,
+    CodeActionKind,
+    CodeActionOptions,
+    CodeActionParams,
     CodeLens,
     CodeLensOptions,
     CodeLensParams,
@@ -45,8 +51,10 @@ from lsprotocol.types import (
     HoverParams,
     InitializeParams,
     Location,
+    Position,
     PrepareRenameParams,
     PrepareRenameResult_Type1,
+    Range,
     ReferenceParams,
     RenameOptions,
     RenameParams,
@@ -58,18 +66,57 @@ from lsprotocol.types import (
     TextEdit,
     WorkspaceEdit,
 )
+from pygls.exceptions import JsonRpcInvalidParams
 from pygls.server import LanguageServer
 
 from lark_parser_language_server import __version__
 from lark_parser_language_server.code_lens import compute_code_lenses
 from lark_parser_language_server.document import LarkDocument
+from lark_parser_language_server.refactoring.actions import execute_refactoring
+from lark_parser_language_server.refactoring.quick_fixes import compute_code_actions
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
+from lark_parser_language_server.scheduler import TwoPhaseAnalysisScheduler
 from lark_parser_language_server.semantic_tokens import SEMANTIC_TOKENS_LEGEND
 from lark_parser_language_server.workspace import WorkspaceIndex, uri_to_path
 
 DOCUMENT_IMPORTS_METHOD = "lark/documentImports"
+DOCUMENT_IMPROVEMENTS_METHOD = "lark/documentImprovements"
+REFACTORING_EDITS_METHOD = "lark/refactoringEdits"
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_lsp_range(raw_range: Any) -> Range:
+    """Parse a dict or object LSP Range into ``lsprotocol.types.Range``."""
+    if isinstance(raw_range, Range):
+        return raw_range
+    if isinstance(raw_range, dict):
+        s = raw_range.get("start") or {}
+        e = raw_range.get("end") or s
+        return Range(
+            start=Position(
+                line=int(s.get("line", 0)),
+                character=int(s.get("character", 0)),
+            ),
+            end=Position(
+                line=int(e.get("line", 0)),
+                character=int(e.get("character", 0)),
+            ),
+        )
+    if raw_range is not None:
+        s = getattr(raw_range, "start", None)
+        e = getattr(raw_range, "end", s)
+        return Range(
+            start=Position(
+                line=int(getattr(s, "line", 0)),
+                character=int(getattr(s, "character", 0)),
+            ),
+            end=Position(
+                line=int(getattr(e, "line", 0)),
+                character=int(getattr(e, "character", 0)),
+            ),
+        )
+    return Range(start=Position(0, 0), end=Position(0, 0))
 
 
 def _extract_lark_setting(settings: Any, dotted_key: str, default: Any = None) -> Any:
@@ -107,6 +154,14 @@ class LarkLanguageServer(LanguageServer):
         )
         self.workspace_index = WorkspaceIndex()
         self.documents: dict[str, LarkDocument] = self.workspace_index.open_documents
+        self.scheduler = TwoPhaseAnalysisScheduler(
+            workspace_index=self.workspace_index,
+            publish_diagnostics=lambda uri: self._publish_diagnostics(uri),
+            revalidate_dependents=lambda uri: self._revalidate_all_open_documents(
+                exclude_uri=uri
+            ),
+            refresh_code_lenses=lambda: self._maybe_refresh_code_lenses(),
+        )
         self._setup_features()
 
     @property
@@ -120,6 +175,16 @@ class LarkLanguageServer(LanguageServer):
             TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE: SEMANTIC_TOKENS_LEGEND,
             TEXT_DOCUMENT_RENAME: RenameOptions(prepare_provider=True),
             TEXT_DOCUMENT_CODE_LENS: CodeLensOptions(resolve_provider=False),
+            TEXT_DOCUMENT_CODE_ACTION: CodeActionOptions(
+                code_action_kinds=[
+                    CodeActionKind.QuickFix,
+                    CodeActionKind.Refactor,
+                    CodeActionKind.RefactorExtract,
+                    CodeActionKind.RefactorInline,
+                    CodeActionKind.RefactorRewrite,
+                ],
+                resolve_provider=False,
+            ),
         }
 
     @property
@@ -146,9 +211,12 @@ class LarkLanguageServer(LanguageServer):
             TEXT_DOCUMENT_PREPARE_RENAME: self.prepare_rename_handler(),
             TEXT_DOCUMENT_RENAME: self.rename_handler(),
             TEXT_DOCUMENT_CODE_LENS: self.code_lens_handler(),
+            TEXT_DOCUMENT_CODE_ACTION: self.code_action_handler(),
             TEXT_DOCUMENT_FORMATTING: self.document_formatting_handler(),
             TEXT_DOCUMENT_RANGE_FORMATTING: self.document_range_formatting_handler(),
             DOCUMENT_IMPORTS_METHOD: self.document_imports_handler(),
+            DOCUMENT_IMPROVEMENTS_METHOD: self.document_improvements_handler(),
+            REFACTORING_EDITS_METHOD: self.refactoring_edits_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -167,15 +235,26 @@ class LarkLanguageServer(LanguageServer):
             diagnostics = self.documents[uri].get_diagnostics()
             self.publish_diagnostics(uri, diagnostics)
 
+    def _maybe_refresh_code_lenses(self) -> None:
+        """Request a client CodeLens refresh when the client supports it."""
+        try:
+            caps = self.client_capabilities
+            ws_caps = getattr(caps, "workspace", None) if caps else None
+            cl_caps = getattr(ws_caps, "code_lens", None) if ws_caps else None
+            if cl_caps is not None and getattr(cl_caps, "refresh_support", False):
+                self.lsp.send_request(WORKSPACE_CODE_LENS_REFRESH)
+        except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
+            logger.debug("Skipping workspace/codeLens/refresh", exc_info=True)
+
     def _apply_settings(self, settings: Any) -> bool:
-        """Apply Lark workspace settings and return True if ``import_paths`` changed."""
-        changed_imports = False
+        """Apply Lark workspace settings and return True if re-analysis is needed."""
+        needs_reanalysis = False
         import_paths = _extract_lark_setting(settings, "lark.grammar.importPaths", None)
         if isinstance(import_paths, list):
             normalized = [str(p) for p in import_paths if isinstance(p, str)]
             if normalized != self.workspace_index.import_paths:
                 self.workspace_index.import_paths = normalized
-                changed_imports = True
+                needs_reanalysis = True
 
         codelens_enabled = _extract_lark_setting(
             settings, "lark.codeLens.references.enabled", None
@@ -183,7 +262,52 @@ class LarkLanguageServer(LanguageServer):
         if isinstance(codelens_enabled, bool):
             self.workspace_index.code_lens_references_enabled = codelens_enabled
 
-        return changed_imports
+        imp_lens = _extract_lark_setting(
+            settings, "lark.codeLens.improvements.enabled", None
+        )
+        if isinstance(imp_lens, bool):
+            self.workspace_index.code_lens_improvements_enabled = imp_lens
+
+        parser_mode = _extract_lark_setting(settings, "lark.analysis.parser", None)
+        if parser_mode in {"earley", "lalr", "both"}:
+            if parser_mode != self.workspace_index.analysis_parser:
+                self.workspace_index.analysis_parser = parser_mode
+                needs_reanalysis = True
+
+        start_rules = _extract_lark_setting(settings, "lark.analysis.startRules", None)
+        if isinstance(start_rules, list):
+            norm_starts = [str(r) for r in start_rules if isinstance(r, str) and r]
+            if norm_starts and norm_starts != self.workspace_index.analysis_start_rules:
+                self.workspace_index.analysis_start_rules = norm_starts
+                needs_reanalysis = True
+
+        diag_ms = _extract_lark_setting(
+            settings, "lark.analysis.diagnosticsDebounce", None
+        )
+        if isinstance(diag_ms, int) and not isinstance(diag_ms, bool) and diag_ms >= 0:
+            self.workspace_index.diagnostics_debounce_ms = diag_ms
+
+        model_ms = _extract_lark_setting(settings, "lark.analysis.modelDebounce", None)
+        if (
+            isinstance(model_ms, int)
+            and not isinstance(model_ms, bool)
+            and model_ms >= 0
+        ):
+            self.workspace_index.model_debounce_ms = model_ms
+
+        dismissed = _extract_lark_setting(settings, "lark.improvements.dismissed", None)
+        if isinstance(dismissed, dict):
+            self.workspace_index.dismissed_improvements = {
+                str(k): {str(i) for i in v}
+                for k, v in dismissed.items()
+                if isinstance(v, list)
+            }
+
+        fmt_settings = _extract_lark_setting(settings, "lark.format", None)
+        if isinstance(fmt_settings, dict):
+            self.workspace_index.format_settings = dict(fmt_settings)
+
+        return needs_reanalysis
 
     def _revalidate_all_open_documents(self, *, exclude_uri: str | None = None) -> None:
         for uri in list(self.documents.keys()):
@@ -256,8 +380,7 @@ class LarkLanguageServer(LanguageServer):
         def _did_open(params: DidOpenTextDocumentParams) -> None:
             """Handle document open."""
             document = params.text_document
-            self.workspace_index.open_document(document.uri, document.text)
-            self._publish_diagnostics(document.uri)
+            self.scheduler.on_did_open(document.uri, document.text)
 
         return _did_open
 
@@ -270,14 +393,9 @@ class LarkLanguageServer(LanguageServer):
             """
             uri = params.text_document.uri
             if uri in self.documents:
-                updated = False
                 for change in params.content_changes:
                     if hasattr(change, "text"):
-                        self.workspace_index.update_document(uri, change.text)
-                        self._publish_diagnostics(uri)
-                        updated = True
-                if updated and len(self.documents) > 1:
-                    self._revalidate_all_open_documents(exclude_uri=uri)
+                        self.scheduler.on_did_change(uri, change.text)
 
         return _did_change
 
@@ -285,6 +403,7 @@ class LarkLanguageServer(LanguageServer):
         def _did_close(params: DidCloseTextDocumentParams) -> None:
             """Handle document close."""
             uri = params.text_document.uri
+            self.scheduler.cancel(uri)
             self.workspace_index.close_document(uri)
 
         return _did_close
@@ -468,29 +587,89 @@ class LarkLanguageServer(LanguageServer):
 
         return _code_lens
 
+    def _extract_document_uri(self, params: Any) -> str | None:
+        if isinstance(params, dict):
+            td = params.get("textDocument") or params.get("text_document")
+            if isinstance(td, dict):
+                raw_uri = td.get("uri")
+                return raw_uri if isinstance(raw_uri, str) else None
+            return None
+        td = getattr(params, "textDocument", None) or getattr(
+            params, "text_document", None
+        )
+        if td is not None:
+            raw_uri = getattr(td, "uri", None)
+            return raw_uri if isinstance(raw_uri, str) else None
+        return None
+
     def document_imports_handler(self) -> Callable[[Any], list[dict[str, Any]]]:
         def _document_imports(params: Any) -> list[dict[str, Any]]:
             """Return structured import metadata for ``lark/documentImports``."""
-            uri: str | None = None
-            if isinstance(params, dict):
-                td = params.get("textDocument") or params.get("text_document")
-                if isinstance(td, dict):
-                    raw_uri = td.get("uri")
-                    uri = raw_uri if isinstance(raw_uri, str) else None
-            else:
-                td = getattr(params, "textDocument", None) or getattr(
-                    params, "text_document", None
-                )
-                if td is not None:
-                    raw_uri = getattr(td, "uri", None)
-                    uri = raw_uri if isinstance(raw_uri, str) else None
-
+            uri = self._extract_document_uri(params)
             if uri is None or uri not in self.documents:
                 return []
-
             return self.documents[uri].get_document_imports()
 
         return _document_imports
+
+    def code_action_handler(
+        self,
+    ) -> Callable[[CodeActionParams], list[CodeAction]]:
+        def _code_action(params: CodeActionParams) -> list[CodeAction]:
+            """Provide Quick Fixes and AST refactoring CodeActions."""
+            uri = params.text_document.uri
+            if uri not in self.documents:
+                return []
+            return compute_code_actions(
+                self.workspace_index,
+                self.documents[uri],
+                params.range,
+                params.context,
+            )
+
+        return _code_action
+
+    def refactoring_edits_handler(self) -> Callable[[Any], WorkspaceEdit]:
+        def _refactoring_edits(params: Any) -> WorkspaceEdit:
+            """Compute validated WorkspaceEdit for ``lark/refactoringEdits``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+
+            if isinstance(params, dict):
+                action = params.get("action")
+                raw_range = params.get("range")
+                options = params.get("options")
+            else:
+                action = getattr(params, "action", None)
+                raw_range = getattr(params, "range", None)
+                options = getattr(params, "options", None)
+
+            if not isinstance(action, str) or not action:
+                raise JsonRpcInvalidParams(message="Missing 'action' parameter.")
+
+            lsp_range = _parse_lsp_range(raw_range)
+            return execute_refactoring(
+                self.workspace_index,
+                self.documents[uri],
+                action,
+                lsp_range,
+                options if isinstance(options, dict) else None,
+            )
+
+        return _refactoring_edits
+
+    def document_improvements_handler(self) -> Callable[[Any], list[dict[str, Any]]]:
+        def _document_improvements(params: Any) -> list[dict[str, Any]]:
+            """Return structural improvements for ``lark/documentImprovements``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                return []
+            return self.documents[uri].get_document_improvements()
+
+        return _document_improvements
 
     def document_formatting_handler(
         self,

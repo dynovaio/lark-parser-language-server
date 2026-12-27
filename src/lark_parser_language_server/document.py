@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import re
 import traceback
@@ -33,7 +35,18 @@ from lsprotocol.types import (
 )
 from pygls.uris import to_fs_path
 
+from lark_parser_language_server.analysis.directives import (
+    LintDirectives,
+    parse_lint_directives,
+)
+from lark_parser_language_server.analysis.improvements import compute_improvements
+from lark_parser_language_server.analysis.lalr_analyzer import validate_runtime_grammar
+from lark_parser_language_server.analysis.linter import (
+    run_fast_linter,
+    run_regex_linter,
+)
 from lark_parser_language_server.folding import compute_folding_ranges
+from lark_parser_language_server.formatting import resolve_formatter_config
 from lark_parser_language_server.parser import PARSER
 from lark_parser_language_server.semantic_tokens import compute_semantic_tokens
 from lark_parser_language_server.symbol_table import SymbolTable
@@ -104,7 +117,14 @@ class LarkDocument:
     _symbol_table: SymbolTable
     _parsed_tree: Tree | None
     _diagnostics: list[Diagnostic]
+    _fast_diagnostics: list[Diagnostic]
+    _model_diagnostics: list[Diagnostic]
+    _lint_directives: LintDirectives
+    _compiled_lark: Lark | None
+    _improvements: list[dict[str, Any]]
     _ast: Ast | None
+    _fallback_ast: Ast | None
+    _fallback_symbol_table: SymbolTable | None
     _workspace_index: WorkspaceIndex | None
     _validate_runtime: bool
 
@@ -122,7 +142,14 @@ class LarkDocument:
         self._symbol_table = SymbolTable()
         self._parsed_tree = None
         self._diagnostics = []
+        self._fast_diagnostics = []
+        self._model_diagnostics = []
+        self._lint_directives = parse_lint_directives(self.lines)
+        self._compiled_lark = None
+        self._improvements = []
         self._ast = None
+        self._fallback_ast = None
+        self._fallback_symbol_table = None
         self._workspace_index = workspace_index
         self._validate_runtime = validate_runtime
         self._analyze()
@@ -133,7 +160,35 @@ class LarkDocument:
         fs_path = to_fs_path(self.uri)
         return Path(fs_path) if fs_path is not None else None
 
-    def _analyze(self) -> None:
+    def _effective_ast(self) -> Ast | None:
+        """Return the active AST or the last valid snapshot during transient errors."""
+        if self._ast is not None and self._symbol_table.definitions:
+            return self._ast
+        return self._fallback_ast if self._fallback_ast is not None else self._ast
+
+    def _effective_symbol_table(self) -> SymbolTable:
+        """Return the active symbol table or the last valid snapshot on syntax errors."""
+        if self._symbol_table.definitions or self._fallback_symbol_table is None:
+            return self._symbol_table
+        return self._fallback_symbol_table
+
+    def apply_fallback_snapshot(self, previous_doc: LarkDocument | None) -> None:
+        """Preserve the last valid AST/symbol snapshot when a partial edit fails to parse."""
+        if previous_doc is None:
+            return
+        if self._ast is not None and self._symbol_table.definitions:
+            self._fallback_ast = None
+            self._fallback_symbol_table = None
+            return
+        prev_ast = previous_doc._effective_ast()
+        prev_sym = previous_doc._effective_symbol_table()
+        if prev_ast is not None and prev_sym.definitions:
+            self._fallback_ast = prev_ast
+            self._fallback_symbol_table = prev_sym
+
+    def run_fast_analysis(self) -> None:
+        """Phase 1: parse CST, build AST and symbol table, and validate references."""
+        self._diagnostics = []
         try:
             self._parse_grammar()
             self._build_ast()
@@ -141,8 +196,7 @@ class LarkDocument:
             self._validate_definitions()
             self._collect_references()
             self._validate_references()
-            if not self._diagnostics and self._validate_runtime:
-                self._load_document_grammar()
+            self._diagnostics.extend(run_fast_linter(self, self._lint_directives))
         except Exception as error:
             logger.exception("Error analyzing document %s", self.uri)
             logger.debug("Traceback: %s", traceback.format_exc())
@@ -150,6 +204,33 @@ class LarkDocument:
                 error,
                 message=f"Error analyzing document: {str(error)}",
             )
+        self._fast_diagnostics = list(self._diagnostics)
+
+    def run_full_model_analysis(self) -> None:
+        """Phase 2: compile with Lark (Earley/LALR), check regexes, and compute improvements."""
+        has_errors = any(
+            d.severity == DiagnosticSeverity.Error
+            for d in self._lint_directives.filter_diagnostics(self._fast_diagnostics)
+        )
+        if has_errors:
+            return
+        self._diagnostics = list(self._fast_diagnostics)
+        self._load_document_grammar()
+        if self._compiled_lark is not None:
+            self._diagnostics.extend(run_regex_linter(self, self._compiled_lark))
+        self._improvements = compute_improvements(self)
+        self._model_diagnostics = self._diagnostics[len(self._fast_diagnostics) :]
+
+    def _analyze(self) -> None:
+        self.run_fast_analysis()
+        has_errors = any(
+            d.severity == DiagnosticSeverity.Error
+            for d in self._lint_directives.filter_diagnostics(self._fast_diagnostics)
+        )
+        if not has_errors and self._validate_runtime:
+            self.run_full_model_analysis()
+        elif not self._validate_runtime:
+            self._improvements = compute_improvements(self)
 
     def _on_parse_error_handler(self) -> Callable[[Exception], bool]:
         def _on_parse_error(error: Exception) -> bool:
@@ -192,49 +273,9 @@ class LarkDocument:
         )
 
     def _load_document_grammar(self) -> None:
-        kwargs: dict[str, Any] = {}
-
-        if self._source_path is not None:
-            kwargs["source_path"] = str(self._source_path)
-        else:
-            logger.warning(
-                "Could not resolve filesystem path for document %s. "
-                "Relative grammar imports may not work.",
-                self.uri,
-            )
-
-        if self._workspace_index is not None:
-            kwargs["import_paths"] = [
-                self._workspace_index.build_lark_import_loader(self._source_path)
-            ]
-
-        start_rules = self._get_grammar_start_rules()
-
-        # Lark's grammar loader performs additional validation that is not
-        # covered by the document parser, including import resolution.
-        # Normalize CRLF to LF (matching Python universal-newline file reads)
-        # and use Earley + dynamic start rules to avoid false errors on
-        # Windows buffers, start-less sub-grammars, and non-LALR grammars.
-        normalized_source = self.source.replace("\r\n", "\n")
-        for rule_name in self._get_unimplemented_declared_rules():
-            normalized_source += f"\n%override {rule_name}:"
-        try:
-            Lark(
-                normalized_source,
-                parser="earley",
-                start=start_rules,
-                **kwargs,
-            )
-        except (LarkError, OSError) as error:
-            logger.debug(
-                "Grammar validation failed for document %s: %s",
-                self.uri,
-                error,
-            )
-            self._add_diagnostic(
-                error,
-                message=f"Grammar error: {error}",
-            )
+        result = validate_runtime_grammar(self, self._lint_directives)
+        self._compiled_lark = result.compiled_lark
+        self._diagnostics.extend(result.diagnostics)
 
     def _parse_grammar(self) -> None:
         """Parse the Lark grammar and extract basic structure."""
@@ -330,8 +371,8 @@ class LarkDocument:
         self._diagnostics.append(diagnostic)
 
     def get_diagnostics(self) -> list[Diagnostic]:
-        """Get all diagnostics for this document."""
-        return self._diagnostics
+        """Get all non-suppressed diagnostics for this document."""
+        return self._lint_directives.filter_diagnostics(self._diagnostics)
 
     def _is_in_non_symbol_token(self, line: int, column: int) -> bool:
         """Return True if 0-based (line, column) lies inside a comment or literal."""
@@ -516,15 +557,16 @@ class LarkDocument:
 
     def get_document_symbols(self) -> list[DocumentSymbol]:
         """Get document symbols for outline view."""
+        sym_table = self._effective_symbol_table()
         return [
             definition.to_lsp_document_symbol()
-            for symbol_definitions in self._symbol_table.definitions.values()
+            for symbol_definitions in sym_table.definitions.values()
             for definition in symbol_definitions
         ]
 
     def get_folding_ranges(self) -> list[FoldingRange]:
         """Get syntax-aware folding ranges for this document."""
-        return compute_folding_ranges(self._ast, self.lines)
+        return compute_folding_ranges(self._effective_ast(), self.lines)
 
     def get_semantic_tokens(
         self,
@@ -532,6 +574,10 @@ class LarkDocument:
     ) -> SemanticTokens:
         """Get semantic tokens for this document or a requested range."""
         return compute_semantic_tokens(self, range_=range_)
+
+    def get_document_improvements(self) -> list[dict[str, Any]]:
+        """Return non-intrusive structural improvements for ``lark/documentImprovements``."""
+        return list(self._improvements)
 
     def get_document_imports(self) -> list[dict[str, Any]]:
         """Return structured JSON-serializable import metadata for ``lark/documentImports``."""
@@ -743,7 +789,7 @@ class LarkDocument:
                                 )
                             )
 
-        for name, definitions in self._symbol_table.definitions.items():
+        for name, definitions in self._effective_symbol_table().definitions.items():
             if not definitions or name in param_names:
                 continue
             item = definitions[0].to_lsp_completion_item()
@@ -847,10 +893,16 @@ class LarkDocument:
         return symbol.to_lsp_hover_info(range_=hover_range)
 
     def _get_formatter_config(self, options: FormattingOptions) -> FormatterConfig:
-        """Discover project formatter config and apply LSP editor options."""
-        return FormatterConfig.discover(self._source_path).with_lsp_options(
-            tab_size=options.tab_size,
-            insert_spaces=options.insert_spaces,
+        """Resolve formatter config honoring project files over LSP fallback settings."""
+        fallback = (
+            self._workspace_index.format_settings
+            if self._workspace_index is not None
+            else None
+        )
+        return resolve_formatter_config(
+            self._source_path,
+            fallback_settings=fallback,
+            options=options,
         )
 
     def format(self, options: FormattingOptions) -> list[TextEdit]:

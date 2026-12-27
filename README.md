@@ -22,8 +22,18 @@ editors.
 
 The language server provides the following LSP features:
 
-* **Diagnostics**: Syntax error detection, undefined symbol validation, and
-  multi-file runtime validation backed by open in-memory buffers
+* **Diagnostics & LALR(1) Validation**: Syntax error detection, undefined
+  symbol validation, dual Earley / LALR(1) conflict analysis (`Shift/Reduce` and
+  `Reduce/Reduce`), and multi-file validation backed by open in-memory buffers
+* **Static Linter & Improvements**: `DiagnosticTag.Unnecessary` warnings/hints
+  (`unused-import`, `unused-template-param`, `unreachable-symbol`),
+  `unproductive-recursion`, `redundant-inline-modifier`, `interegular`-powered
+  regex shadowing/collision detection, `// lark-lint:` directives, and
+  `lark/documentImprovements`
+* **Quick Fixes & AST Refactorings**: `textDocument/codeAction` and
+  `lark/refactoringEdits` (auto-import, stub creation, unused removal,
+  suppress, extract rule/terminal, inline symbol, left-factor, inline
+  `%import`, extract to `.lark` file, and convert to template)
 * **Code Completion**: Context-aware suggestions for rules, terminals,
   template parameters, directives, and `%import` module paths/symbols
 * **Hover Information**: Formatted CST documentation cards via
@@ -45,8 +55,8 @@ The language server provides the following LSP features:
 * **Document Imports API**: Custom JSON-RPC request `lark/documentImports`
   returning structured import trees for editor side views
 * **Formatting**: Full-document and range formatting powered by
-  `lark-parser-formatter` (supports `.lark-formatter.toml` and
-  `[tool.lark.format]` in `pyproject.toml`)
+  `lark-parser-formatter` (`0.4.0+`, supports `.lark-formatter.toml`,
+  `[tool.lark.format]` in `pyproject.toml`, and `lark.format.*` LSP fallback)
 
 ## Requirements
 

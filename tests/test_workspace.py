@@ -288,3 +288,53 @@ class TestMultiFileNavigationHoverAndCompletion:
 
         idx.open_document(main_file.as_uri(), main_src)
         assert idx.revalidate_open_documents() == [main_file.as_uri()]
+
+    def test_workspace_circular_loading_guard_and_missing_paths(self, tmp_path):
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        missing = tmp_path / "does_not_exist.lark"
+        assert idx.get_or_load_by_path(missing) is None
+        assert idx.get_document("untitled:memory") is None
+
+        # Simulate re-entrant load of same file on disk -> guard returns None
+        g = tmp_path / "guard.lark"
+        g.write_text('start: "g"\n', encoding="utf-8")
+        idx._loading_paths.add(g.resolve())
+        try:
+            assert idx.get_or_load_by_path(g) is None
+        finally:
+            idx._loading_paths.discard(g.resolve())
+
+        # Unrelated importPaths entry doesn't break resolution
+        idx.import_paths = [str(tmp_path / "nonexistent_dir")]
+        doc_g = idx.open_document(g.as_uri(), 'start: "g"\n')
+        assert idx.resolve_import_module(doc_g, "missing_mod")[1] is None
+        assert idx.resolve_symbol_origin(doc_g, "nope") is None
+
+        # Closing document removes it from open_documents and returns cleanly
+        idx.close_document(g.as_uri())
+        assert g.as_uri() not in idx.open_documents
+        idx.close_document("file:///never_opened.lark")  # idempotent
+
+    def test_workspace_resolve_origin_through_alias_and_cycle_guard(self, tmp_path):
+        base = tmp_path / "wbase.lark"
+        mid = tmp_path / "wmid.lark"
+        base.write_text('expr: "e"\n', encoding="utf-8")
+        mid.write_text("%import .wbase.expr -> base_expr\n", encoding="utf-8")
+
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        base_doc = idx.open_document(base.as_uri(), base.read_text())
+        mid_doc = idx.open_document(mid.as_uri(), mid.read_text())
+
+        # Resolving original name `expr` on `mid_doc` walks through alias to `base_doc`
+        origin = idx.resolve_symbol_origin(mid_doc, "expr")
+        assert origin is not None
+        assert origin[0].uri == base_doc.uri
+        assert origin[1].name == "expr"
+
+        # Pre-seeded visited set terminates immediately on cycle
+        assert (
+            idx.resolve_symbol_origin(
+                mid_doc, "base_expr", visited={(mid_doc.uri, "base_expr")}
+            )
+            is None
+        )

@@ -43,8 +43,9 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
+  "interegular>=0.3.3,<0.4.0",
   "lark>=1.1.0,<2.0.0",
-  "lark-parser-formatter>=0.3.0,<0.4.0",
+  "lark-parser-formatter>=0.4.0,<0.5.0",
   "pygls>=1.3.1,<2.0.0",
 ]
 
@@ -194,6 +195,7 @@ select = [
   "UP",  # pyupgrade
   "B",  # flake8-bugbear
   "C4",  # flake8-comprehensions
+  "C90",  # mccabe complexity
 ]
 ignore = [
   "E501",  # line too long, handled by black (or ruff-format)
@@ -213,6 +215,9 @@ ignore = [
   "D407",  # Missing dashed underline after section
   "S101",  # Use of assert detected
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
 
 [tool.ruff.lint.isort]
 known-first-party = [

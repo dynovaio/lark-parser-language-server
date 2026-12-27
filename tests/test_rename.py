@@ -212,3 +212,93 @@ class TestRename:
             _apply_edits(mid_src, ws_edit.changes[mid_file.as_uri()])
             == "%import .base.arith_expr -> base_expr\nstart: base_expr\n"
         )
+
+    def test_rename_empty_name_and_missing_symbol_guards(self, tmp_path):
+        src = 'start: expr\nexpr: "a"\n'
+        g_file = tmp_path / "edge.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        assert prepare_rename(idx, doc, 1, 8) is None
+        assert rename_symbol(idx, doc, 1, 8, "x").changes == {}
+        with pytest.raises(JsonRpcInvalidParams, match="empty"):
+            rename_symbol(idx, doc, 1, 1, "   ")
+
+        # Parameter shadowing & duplicate param collision
+        tpl_src = 'pair{a, b}: a b\nglobal_r: "g"\nstart: pair{global_r, global_r}\n'
+        tpl_file = tmp_path / "tpl_e.lark"
+        tpl_file.write_text(tpl_src, encoding="utf-8")
+        tpl_doc = idx.open_document(tpl_file.as_uri(), tpl_src)
+        with pytest.raises(JsonRpcInvalidParams, match="already exists"):
+            rename_symbol(idx, tpl_doc, 0, 5, "b")
+        with pytest.raises(JsonRpcInvalidParams, match="shadow"):
+            rename_symbol(idx, tpl_doc, 0, 5, "global_r")
+
+        # Multi-file collision check against non-aliased importer
+        base_f = tmp_path / "b2.lark"
+        imp_f = tmp_path / "i2.lark"
+        base_f.write_text('foo: "f"\n', encoding="utf-8")
+        imp_f.write_text(
+            '%import .b2.foo\ntaken: "t"\nstart: foo taken\n', encoding="utf-8"
+        )
+        base_doc = idx.open_document(base_f.as_uri(), base_f.read_text())
+        idx.open_document(imp_f.as_uri(), imp_f.read_text())
+        with pytest.raises(JsonRpcInvalidParams, match="collides"):
+            rename_symbol(idx, base_doc, 0, 1, "taken")
+
+    def test_rename_same_name_and_invalid_terminal_or_rule_casing(self, tmp_path):
+        src = 'start: TERM\nTERM: "t"\n'
+        g_file = tmp_path / "casing.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        # Renaming a rule to uppercase or terminal to lowercase is rejected
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 0, 1, "START")
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 1, 1, "lower_term")
+
+        # Same-name rename succeeds without raising collision error
+        same = rename_symbol(idx, doc, 1, 1, "TERM")
+        assert same.changes is not None and g_file.as_uri() in same.changes
+
+        # Colliding with a local definition in the origin file raises
+        two_src = 'a: "1"\nb: "2"\nstart: a b\n'
+        two_file = tmp_path / "two.lark"
+        two_file.write_text(two_src, encoding="utf-8")
+        two_doc = idx.open_document(two_file.as_uri(), two_src)
+        with pytest.raises(JsonRpcInvalidParams, match="already defined"):
+            rename_symbol(idx, two_doc, 0, 0, "b")
+
+    def test_rename_stdlib_alias_with_override_and_collision(self, tmp_path):
+        src = (
+            "%import common.WS -> SPACE\n"
+            "%extend SPACE: /[\\t]+/\n"
+            'TAKEN: "x"\n'
+            "start: SPACE\n"
+            "%ignore SPACE\n"
+        )
+        g_file = tmp_path / "std_al.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams, match="already defined"):
+            rename_symbol(idx, doc, 0, 22, "TAKEN")
+
+        edit = rename_symbol(idx, doc, 0, 22, "BLANK")
+        assert edit.changes is not None
+        edits = edit.changes[g_file.as_uri()]
+        assert len(edits) >= 3  # alias, %extend, usage(s)
+
+    def test_rename_tree_alias_rejects_uppercase(self, tmp_path):
+        src = 'start: "a" -> leaf\n    | "b" -> leaf\n'
+        g_file = tmp_path / "al_bad.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 0, 15, "UPPER_ALIAS")
