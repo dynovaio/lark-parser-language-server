@@ -72,6 +72,9 @@ from pygls.server import LanguageServer
 from lark_parser_language_server import __version__
 from lark_parser_language_server.analysis.aliases import compute_document_aliases
 from lark_parser_language_server.code_lens import compute_code_lenses
+from lark_parser_language_server.codegen.standalone_gen import (
+    generate_standalone_artifact,
+)
 from lark_parser_language_server.codegen.transformer_gen import generate_python_stubs
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.playground.runner import PlaygroundRunner
@@ -96,6 +99,7 @@ LALR_STATE_GRAPH_METHOD = "lark/lalrStateGraph"
 PARSE_PREVIEW_METHOD = "lark/parsePreview"
 DOCUMENT_ALIASES_METHOD = "lark/documentAliases"
 GENERATE_PYTHON_STUBS_METHOD = "lark/generatePythonStubs"
+GENERATE_STANDALONE_METHOD = "lark/generateStandalone"
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +274,7 @@ class LarkLanguageServer(LanguageServer):
             PARSE_PREVIEW_METHOD: self.parse_preview_handler(),
             DOCUMENT_ALIASES_METHOD: self.document_aliases_handler(),
             GENERATE_PYTHON_STUBS_METHOD: self.generate_python_stubs_handler(),
+            GENERATE_STANDALONE_METHOD: self.generate_standalone_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -922,6 +927,42 @@ class LarkLanguageServer(LanguageServer):
             )
 
         return _generate_python_stubs
+
+    def generate_standalone_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _generate_standalone(params: Any) -> dict[str, Any]:
+            """Generate standalone Python parser or JSON LALR table."""
+            plain_params, doc = self._require_open_document(params)
+            output_format = _extract_param(plain_params, "format", "format", "python")
+            raw_starts = _extract_param(plain_params, "startRules", "start_rules", None)
+            start_rules = (
+                [str(r) for r in raw_starts if isinstance(r, str) and r]
+                if isinstance(raw_starts, list)
+                else None
+            )
+            lexer = _extract_param(plain_params, "lexer", "lexer", "contextual")
+            compress = bool(_extract_param(plain_params, "compress", "compress", False))
+            keep_all_tokens = bool(
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            maybe_placeholders = bool(
+                _extract_param(
+                    plain_params, "maybePlaceholders", "maybe_placeholders", False
+                )
+            )
+            return generate_standalone_artifact(
+                self.workspace_index,
+                doc,
+                output_format=(
+                    str(output_format) if isinstance(output_format, str) else "python"
+                ),
+                start_rules=start_rules,
+                lexer=str(lexer) if isinstance(lexer, str) else "contextual",
+                compress=compress,
+                keep_all_tokens=keep_all_tokens,
+                maybe_placeholders=maybe_placeholders,
+            )
+
+        return _generate_standalone
 
     def document_formatting_handler(
         self,
