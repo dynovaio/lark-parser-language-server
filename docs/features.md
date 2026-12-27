@@ -126,3 +126,34 @@ navigation backed by open in-memory buffers.
   `grammarLocation` links (rules, terminals, and `->` aliases), and structured
   diagnostics for `UnexpectedToken`, `UnexpectedCharacters` (via `exc.allowed`),
   and `UnexpectedEOF`.
+
+## Code Generation, Tooling & Debugging
+
+* **Tree-Node & Alias Index** (`lark/documentAliases`): computes the runtime
+  `Tree(data, children)` API produced by a grammar across `%import`,
+  `%override`, and `%extend`, classifying each rule/alias producer with
+  `inlining` (`"never"`, `"conditional"`, `"always"`), emitted flag
+  (`isEmitted`), and arity computed over the real emitted child-count image.
+* **Typed Python Stub Generator** (`lark/generatePythonStubs`): emits
+  `ast.parse`-validated Python 3.11+ code in three styles: `transformer`,
+  `v_args_inline` (`@v_args(inline=True)`), and `ast_utils` (`@dataclass`
+  `Ast` nodes + `Visitor` + `build_transformer()`), sanitizing Python keyword
+  collisions and omitting always-inlined rules.
+* **Standalone Parser & JSON Table Export** (`lark/generateStandalone`):
+  compiles LALR(1) grammars in memory to generate either a dependency-free
+  standalone Python parser via `lark.tools.standalone.gen_standalone`
+  (optional `compress`) or a pure-JSON LALR(1) table (`format: "lark-lalr-v1"`)
+  via `memo_serialize` with reconstruction metadata (`larkVersion`,
+  `startRules`, `lexer`, `keepAllTokens`, `maybePlaceholders`).
+* **Sample Sentence Generator** (`lark/generateSentences`): synthesizes valid,
+  deterministic sample inputs from any rule using exponential convergence
+  weights, a four-level readability cascade over `interegular` FSMs for regex
+  terminals, `%declare` terminal handling, whitespace-aware token joining, and
+  optional Earley parse verification (`verifyParse`, `includeInvalid`).
+* **Interactive LALR(1) Debugger** (`lark/debug/start`, `lark/debug/step`,
+  `lark/debug/state`, `lark/debug/stop`): provides LRU-bounded interactive
+  sessions with true `Shift` and per-rule `Reduce` micro-stepping over
+  `ParserState`, `micro`/`token`/`reduction`/`continue` granularities,
+  breakpoints by rule/alias/terminal name or `.lark` file line, and full
+  `stateStack` LR kernel item inspection (both formatted strings and structured
+  objects).

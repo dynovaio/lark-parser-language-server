@@ -57,6 +57,20 @@ The language server provides the following LSP features:
   executing Lark (`earley`/`lalr`) against in-memory buffers with LRU caching,
   timeout isolation, `_ambig` ambiguity forests, token streams, and reverse
   `grammarLocation` mapping
+* **Tree-Node & Alias Index**: Custom JSON-RPC request `lark/documentAliases`
+  reporting emitted `Tree`/alias APIs, exact conditional inlining semantics,
+  and real emitted arities across `%import`, `%override`, and `%extend`
+* **Code Generation**: Custom JSON-RPC requests `lark/generatePythonStubs`
+  (typed `Transformer`, `@v_args(inline=True)`, and `ast_utils.Ast` + `Visitor`
+  stubs) and `lark/generateStandalone` (standalone Python parser or pure-JSON
+  LALR(1) table export)
+* **Sample Sentence Generator**: Custom JSON-RPC request
+  `lark/generateSentences` synthesizing valid deterministic test inputs with
+  convergence-weighted EBNF expansion and `interegular` FSM sampling
+* **Interactive LALR(1) Debugger**: Custom JSON-RPC endpoints
+  `lark/debug/{start,step,state,stop}` supporting `Shift`/`Reduce`
+  micro-stepping, granularities, breakpoints by name or grammar line, and LR
+  `stateStack` / `valueStack` inspection
 * **Semantic Tokens**: Full and range contextual highlighting (rules,
   terminals, parameters, tree aliases, namespaces, directives, operators)
 * **Folding Ranges**: AST-based folding for multiline definitions, grouped

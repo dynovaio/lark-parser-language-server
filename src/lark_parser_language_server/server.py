@@ -76,6 +76,9 @@ from lark_parser_language_server.codegen.standalone_gen import (
     generate_standalone_artifact,
 )
 from lark_parser_language_server.codegen.transformer_gen import generate_python_stubs
+from lark_parser_language_server.debugger.interactive_session import (
+    InteractiveDebugManager,
+)
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.playground.runner import PlaygroundRunner
 from lark_parser_language_server.refactoring.actions import execute_refactoring
@@ -104,6 +107,10 @@ DOCUMENT_ALIASES_METHOD = "lark/documentAliases"
 GENERATE_PYTHON_STUBS_METHOD = "lark/generatePythonStubs"
 GENERATE_STANDALONE_METHOD = "lark/generateStandalone"
 GENERATE_SENTENCES_METHOD = "lark/generateSentences"
+DEBUG_START_METHOD = "lark/debug/start"
+DEBUG_STEP_METHOD = "lark/debug/step"
+DEBUG_STATE_METHOD = "lark/debug/state"
+DEBUG_STOP_METHOD = "lark/debug/stop"
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +124,31 @@ def _to_plain_data(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_to_plain_data(item) for item in value]
     return value
+
+
+def _extract_int_param(
+    plain_params: Any, camel_key: str, snake_key: str, default: int
+) -> int:
+    raw = _extract_param(plain_params, camel_key, snake_key, default)
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else default
+
+
+def _extract_opt_int_param(
+    plain_params: Any, camel_key: str, snake_key: str
+) -> int | None:
+    raw = _extract_param(plain_params, camel_key, snake_key, None)
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _extract_float_param(
+    plain_params: Any, camel_key: str, snake_key: str, default: float
+) -> float:
+    raw = _extract_param(plain_params, camel_key, snake_key, default)
+    return (
+        float(raw)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool)
+        else default
+    )
 
 
 def _extract_param(
@@ -208,6 +240,7 @@ class LarkLanguageServer(LanguageServer):
         )
         self.workspace_index = WorkspaceIndex()
         self.playground_runner = PlaygroundRunner()
+        self.debug_manager = InteractiveDebugManager()
         self.documents: dict[str, LarkDocument] = self.workspace_index.open_documents
         self.scheduler = TwoPhaseAnalysisScheduler(
             workspace_index=self.workspace_index,
@@ -280,6 +313,10 @@ class LarkLanguageServer(LanguageServer):
             GENERATE_PYTHON_STUBS_METHOD: self.generate_python_stubs_handler(),
             GENERATE_STANDALONE_METHOD: self.generate_standalone_handler(),
             GENERATE_SENTENCES_METHOD: self.generate_sentences_handler(),
+            DEBUG_START_METHOD: self.debug_start_handler(),
+            DEBUG_STEP_METHOD: self.debug_step_handler(),
+            DEBUG_STATE_METHOD: self.debug_state_handler(),
+            DEBUG_STOP_METHOD: self.debug_stop_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -479,6 +516,7 @@ class LarkLanguageServer(LanguageServer):
             """Handle document close."""
             uri = params.text_document.uri
             self.scheduler.cancel(uri)
+            self.debug_manager.close_document(uri)
             self.workspace_index.close_document(uri)
 
         return _did_close
@@ -974,23 +1012,7 @@ class LarkLanguageServer(LanguageServer):
             """Generate sample input sentences for ``lark/generateSentences``."""
             plain_params, doc = self._require_open_document(params)
             start_rule = _extract_param(plain_params, "startRule", "start_rule", None)
-            count = _extract_param(plain_params, "count", "count", 10)
-            max_depth = _extract_param(plain_params, "maxDepth", "max_depth", 15)
-            max_repeat = _extract_param(plain_params, "maxRepeat", "max_repeat", 3)
-            convergence_factor = _extract_param(
-                plain_params, "convergenceFactor", "convergence_factor", 0.6
-            )
-            seed = _extract_param(plain_params, "seed", "seed", None)
             join_with = _extract_param(plain_params, "joinWith", "join_with", None)
-            ascii_only = bool(
-                _extract_param(plain_params, "asciiOnly", "ascii_only", True)
-            )
-            verify_parse = bool(
-                _extract_param(plain_params, "verifyParse", "verify_parse", True)
-            )
-            include_invalid = bool(
-                _extract_param(plain_params, "includeInvalid", "include_invalid", False)
-            )
             return generate_sample_sentences(
                 self.workspace_index,
                 doc,
@@ -999,39 +1021,105 @@ class LarkLanguageServer(LanguageServer):
                     if isinstance(start_rule, str) and start_rule
                     else None
                 ),
-                count=(
-                    int(count)
-                    if isinstance(count, int) and not isinstance(count, bool)
-                    else 10
+                count=_extract_int_param(plain_params, "count", "count", 10),
+                max_depth=_extract_int_param(plain_params, "maxDepth", "max_depth", 15),
+                max_repeat=_extract_int_param(
+                    plain_params, "maxRepeat", "max_repeat", 3
                 ),
-                max_depth=(
-                    int(max_depth)
-                    if isinstance(max_depth, int) and not isinstance(max_depth, bool)
-                    else 15
+                convergence_factor=_extract_float_param(
+                    plain_params, "convergenceFactor", "convergence_factor", 0.6
                 ),
-                max_repeat=(
-                    int(max_repeat)
-                    if isinstance(max_repeat, int) and not isinstance(max_repeat, bool)
-                    else 3
-                ),
-                convergence_factor=(
-                    float(convergence_factor)
-                    if isinstance(convergence_factor, (int, float))
-                    and not isinstance(convergence_factor, bool)
-                    else 0.6
-                ),
-                seed=(
-                    int(seed)
-                    if isinstance(seed, int) and not isinstance(seed, bool)
-                    else None
-                ),
+                seed=_extract_opt_int_param(plain_params, "seed", "seed"),
                 join_with=str(join_with) if isinstance(join_with, str) else None,
-                ascii_only=ascii_only,
-                verify_parse=verify_parse,
-                include_invalid=include_invalid,
+                ascii_only=bool(
+                    _extract_param(plain_params, "asciiOnly", "ascii_only", True)
+                ),
+                verify_parse=bool(
+                    _extract_param(plain_params, "verifyParse", "verify_parse", True)
+                ),
+                include_invalid=bool(
+                    _extract_param(
+                        plain_params, "includeInvalid", "include_invalid", False
+                    )
+                ),
             )
 
         return _generate_sentences
+
+    def debug_start_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _debug_start(params: Any) -> dict[str, Any]:
+            """Start an interactive LALR(1) debug session for ``lark/debug/start``."""
+            plain_params, doc = self._require_open_document(params)
+            input_text = _extract_param(plain_params, "input", "input", None)
+            if input_text is None:
+                input_text = _extract_param(plain_params, "inputText", "input_text", "")
+            start_rule = _extract_param(plain_params, "startRule", "start_rule", None)
+            parser = _extract_param(plain_params, "parser", "parser", "lalr")
+            lexer = _extract_param(plain_params, "lexer", "lexer", "contextual")
+            keep_all_tokens = bool(
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            breakpoints = _extract_param(
+                plain_params, "breakpoints", "breakpoints", None
+            )
+            return self.debug_manager.start(
+                self.workspace_index,
+                doc,
+                input_text=str(input_text),
+                start_rule=(
+                    str(start_rule)
+                    if isinstance(start_rule, str) and start_rule
+                    else None
+                ),
+                parser=str(parser) if isinstance(parser, str) else "lalr",
+                lexer=str(lexer) if isinstance(lexer, str) else "contextual",
+                keep_all_tokens=keep_all_tokens,
+                breakpoints=breakpoints,
+            )
+
+        return _debug_start
+
+    def debug_step_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _debug_step(params: Any) -> dict[str, Any]:
+            """Advance an interactive debug session for ``lark/debug/step``."""
+            plain_params = _to_plain_data(params)
+            session_id = _extract_param(plain_params, "sessionId", "session_id", "")
+            granularity = _extract_param(
+                plain_params, "granularity", "granularity", "micro"
+            )
+            breakpoints = _extract_param(
+                plain_params, "breakpoints", "breakpoints", None
+            )
+            return self.debug_manager.step(
+                str(session_id),
+                granularity=(
+                    str(granularity) if isinstance(granularity, str) else "micro"
+                ),
+                breakpoints=breakpoints,
+            )
+
+        return _debug_step
+
+    def debug_state_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _debug_state(params: Any) -> dict[str, Any]:
+            """Return current debug snapshot for ``lark/debug/state``."""
+            plain_params = _to_plain_data(params)
+            session_id = _extract_param(plain_params, "sessionId", "session_id", "")
+            breakpoints = _extract_param(
+                plain_params, "breakpoints", "breakpoints", None
+            )
+            return self.debug_manager.state(str(session_id), breakpoints=breakpoints)
+
+        return _debug_state
+
+    def debug_stop_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _debug_stop(params: Any) -> dict[str, Any]:
+            """Terminate an interactive debug session for ``lark/debug/stop``."""
+            plain_params = _to_plain_data(params)
+            session_id = _extract_param(plain_params, "sessionId", "session_id", "")
+            return self.debug_manager.stop(str(session_id))
+
+        return _debug_stop
 
     def document_formatting_handler(
         self,

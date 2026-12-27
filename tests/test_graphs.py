@@ -104,3 +104,16 @@ def test_lalr_state_graph_broken_grammar(tmp_path: Path) -> None:
     assert graph["error"] is not None
     assert graph["totalStates"] == 0
     assert graph["states"] == []
+
+
+def test_visualization_common_and_empty_lalr_graph():
+    from lark_parser_language_server.document import LarkDocument
+    from lark_parser_language_server.visualization.common import is_stdlib_document
+    from lark_parser_language_server.visualization.graphs import build_lalr_state_graph
+    from lark_parser_language_server.workspace import WorkspaceIndex
+
+    ws = WorkspaceIndex()
+    doc = LarkDocument("untitled:empty.lark", 'TERM: "a"\n')
+    assert is_stdlib_document(doc) is False
+    res = build_lalr_state_graph(ws, doc)
+    assert res["states"] == []
