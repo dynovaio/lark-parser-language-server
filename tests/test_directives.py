@@ -62,3 +62,45 @@ class TestLintDirectives:
         ]
         kept = d.filter_diagnostics(diags)
         assert [x.code for x in kept] == ["kept"]
+
+    def test_all_parser_modes_and_edge_cases(self):
+        lines = [
+            "// lark-lint: parser=earley, lexer=basic, ignore=all",
+            "# lark-lint: parser=both, start=root",
+            "// lark-lint: parser=invalid, lexer=unknown",
+            "// lark-lint: disable-next-line [   ]",
+            'root: "x"',
+        ]
+        d = parse_lint_directives(lines)
+        assert d.parser == "both"
+        assert d.lexer == "basic"
+        assert d.start_rules == ["root"]
+        assert "*" in d.ignored_codes
+        assert d.is_suppressed(None, 0) is False
+        assert d.is_suppressed("any-code", 0) is True
+        assert d.is_suppressed("any-code", 4) is True
+
+        # Empty code list on header ignore also resolves to wildcard '*'
+        d_empty_ignore = parse_lint_directives(["// lark-lint: ignore=[]", 'a: "x"'])
+        assert "*" in d_empty_ignore.ignored_codes
+
+        # Negative line suppression is safely ignored
+        d_empty_ignore._add_suppression(-1, frozenset({"foo"}))
+        assert -1 not in d_empty_ignore.suppressed_lines
+
+        # Diagnostic with code=None is preserved by filter_diagnostics
+        no_code_diag = _diag("tmp", 0)
+        no_code_diag.code = None
+        assert d_empty_ignore.filter_diagnostics([no_code_diag]) == [no_code_diag]
+
+    def test_header_empty_start_and_non_suppressed_line(self):
+        d = parse_lint_directives(
+            [
+                "// lark-lint: start=   , parser=earley",
+                "// regular comment",
+                'a: "x"',
+            ]
+        )
+        assert d.parser == "earley"
+        assert d.start_rules is None
+        assert d.is_suppressed("unused-import", 2) is False

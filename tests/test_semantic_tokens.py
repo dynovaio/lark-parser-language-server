@@ -122,3 +122,25 @@ class TestSemanticTokens:
         ]
         # Last usage on line 3 inherits both defaultLibrary and modification
         assert usage_tokens[-1] == ("class", {"defaultLibrary", "modification"})
+
+    def test_template_parameters_and_override_and_alias_tokens(self):
+        source = (
+            "sep{item, delim}: item (delim item)*\n"
+            'start: sep{WORD, ","} -> root\n'
+            "WORD: /[a-z]+/\n"
+            "%override WORD: /[A-Za-z]+/\n"
+            "%import common.WS -> SPACE\n"
+            "%ignore SPACE\n"
+        )
+        doc = LarkDocument("file:///sem_full.lark", source)
+        tokens = _decode_tokens(doc.get_semantic_tokens().data, doc.lines)
+        by_text = {(txt, t_type) for txt, t_type, _ in tokens}
+
+        assert ("item", "parameter") in by_text
+        assert ("delim", "parameter") in by_text
+        assert any(txt == "root" for txt, _ in by_text)
+        assert ("SPACE", "class") in by_text
+
+        # Empty document produces zero semantic tokens
+        empty = LarkDocument("file:///empty_sem.lark", "")
+        assert empty.get_semantic_tokens().data == []

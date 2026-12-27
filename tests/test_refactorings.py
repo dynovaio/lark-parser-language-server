@@ -403,3 +403,119 @@ class TestRefactorings:
         ext_file.write_text("%import .uniq.extracted_rule\n", encoding="utf-8")
         with pytest.raises(JsonRpcInvalidParams, match="other workspace files"):
             inline_symbol(idx, doc, "extracted_rule", remove_definition=True)
+
+    def test_left_factor_alias_empty_suffix_and_import_inline_errors(self, tmp_path):
+        from lark_parser_language_server.refactoring.actions import (
+            can_inline_symbol,
+            collapse_module_imports,
+        )
+
+        # Shared alias + empty suffix builds optional tail `[...]` with `-> alias`
+        src = (
+            "start: item\n"
+            'item: "a" -> same\n'
+            '    | "a" "b" -> same\n'
+            '    | "c" -> other\n'
+            'unfactorable: "x" | "y"\n'
+            "%import common.WS\n"
+            "%ignore WS\n"
+        )
+        g_file = tmp_path / "lf.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        edit = left_factor_rule(idx, doc, Range(Position(1, 0), Position(1, 4)))
+        assert edit.changes is not None
+        factored = _apply(src, edit.changes[doc.uri])
+        assert "-> same" in factored
+        assert '"b"' in factored
+
+        # Unfactorable rule raises clean error
+        with pytest.raises(JsonRpcInvalidParams, match="no alternatives sharing"):
+            left_factor_rule(idx, doc, Range(Position(4, 0), Position(4, 5)))
+
+        # Collapse with < 2 imports raises
+        with pytest.raises(JsonRpcInvalidParams, match="Less than 2"):
+            collapse_module_imports(idx, doc, "common")
+
+        # Inline %import on unresolvable module raises
+        bad_imp = "%import .no_such_module.foo\nstart: foo\n"
+        bad_file = tmp_path / "bad_imp.lark"
+        bad_file.write_text(bad_imp, encoding="utf-8")
+        bad_doc = idx.open_document(bad_file.as_uri(), bad_imp)
+        with pytest.raises(JsonRpcInvalidParams, match="Could not resolve"):
+            inline_import_directive(idx, bad_doc, Range(Position(0, 0), Position(0, 7)))
+
+        # can_inline_symbol returns False for missing / imported symbols
+        assert can_inline_symbol(doc, "does_not_exist") is False
+        assert can_inline_symbol(doc, "WS") is False
+
+        # extract_to_imported_file rejects non-file URIs and imported symbols
+        with pytest.raises(JsonRpcInvalidParams, match="file://"):
+            extract_to_imported_file(idx, doc, "untitled:target", ["item"])
+        with pytest.raises(JsonRpcInvalidParams, match="not found"):
+            extract_to_imported_file(idx, doc, (tmp_path / "t.lark").as_uri(), ["WS"])
+
+    def test_convert_to_template_validation_and_execute_unknown_action(self, tmp_path):
+        src = (
+            "start: a | b | c\n"
+            'a: "x" "y"\n'
+            'b: "x" "y" "z"\n'
+            'c: "x" ("y" "z" "w")*\n'
+            'good: ITEM ("," ITEM)+\n'
+            "ITEM: /[a-z]+/\n"
+        )
+        g_file = tmp_path / "tpl_val.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        for line in (1, 2, 3):
+            with pytest.raises(JsonRpcInvalidParams, match="separated-list"):
+                convert_to_template(
+                    idx, doc, Range(Position(line, 0), Position(line, 1))
+                )
+
+        edit = convert_to_template(idx, doc, Range(Position(4, 0), Position(4, 4)))
+        assert edit.changes is not None
+        assert "sep_list{ITEM" in _apply(src, edit.changes[doc.uri])
+
+        # Unknown refactoring action raises clean JsonRpcInvalidParams
+        with pytest.raises(JsonRpcInvalidParams, match="Unknown refactoring"):
+            execute_refactoring(
+                idx, doc, "not_a_real_action", Range(Position(0, 0), Position(0, 0))
+            )
+
+        # Inline with dict occurrenceRange succeeds via execute_refactoring
+        in_src = 'start: h h\nh: "ok"\n'
+        in_file = tmp_path / "in_dict.lark"
+        in_file.write_text(in_src, encoding="utf-8")
+        in_doc = idx.open_document(in_file.as_uri(), in_src)
+        in_edit = execute_refactoring(
+            idx,
+            in_doc,
+            "inline_symbol",
+            Range(Position(0, 7), Position(0, 8)),
+            options={
+                "symbol": "h",
+                "occurrenceRange": {
+                    "start": {"line": 0, "character": 7},
+                    "end": {"line": 0, "character": 8},
+                },
+                "removeDefinition": False,
+            },
+        )
+        assert in_edit.changes is not None
+        assert 'start: "ok" h\n' in _apply(in_src, in_edit.changes[in_doc.uri])
+
+        # extract_to_file infers symbols from lsp_range when symbolNames omitted
+        out_file = tmp_path / "extracted.lark"
+        ext_edit = execute_refactoring(
+            idx,
+            in_doc,
+            "extract_to_file",
+            Range(Position(1, 0), Position(1, 4)),
+            options={"targetUri": out_file.as_uri()},
+        )
+        assert ext_edit.document_changes is not None

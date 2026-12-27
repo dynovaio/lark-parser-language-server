@@ -229,3 +229,36 @@ class TestQuickFixes:
         assert "%import common (CNAME, NUMBER, WS)" in _apply(
             src, collapse.edit.changes[doc.uri]
         )
+
+    def test_quick_fix_helpers_no_ast_and_two_symbol_import_removal(self, tmp_path):
+        from lark_parser_language_server.refactoring.quick_fixes import (
+            _remove_redundant_inline_edit,
+            _remove_unused_import_edit,
+            _remove_unused_param_edit,
+        )
+
+        # Broken doc (_ast is None) returns None safely for all edit helpers
+        broken = LarkDocument("file:///broken_qf.lark", "start: @@@\n")
+        assert _remove_unused_import_edit(broken, "WS") is None
+        assert _remove_unused_param_edit(broken, "pair", "x") is None
+        assert _remove_redundant_inline_edit(broken, "missing") is None
+
+        # Removing one symbol from a 2-symbol import collapses to dotted single import
+        src = "%import common (NUMBER, WS)\nstart: NUMBER\n"
+        g_file = tmp_path / "two.lark"
+        g_file.write_text(src, encoding="utf-8")
+        doc = LarkDocument(g_file.as_uri(), src)
+        edit = _remove_unused_import_edit(doc, "WS")
+        assert edit is not None and edit.changes is not None
+        assert "%import common.NUMBER" in _apply(src, edit.changes[doc.uri])
+
+        # Non-existent symbol returns None
+        assert _remove_unused_import_edit(doc, "NOPE") is None
+        assert _remove_unused_param_edit(doc, "start", "x") is None
+
+        # Removing unused aliased import deletes the full import line
+        alias_src = '%import common.WS -> MY_WS\nstart: "ok"\n'
+        a_doc = LarkDocument("file:///alias_rm.lark", alias_src)
+        a_edit = _remove_unused_import_edit(a_doc, "MY_WS")
+        assert a_edit is not None and a_edit.changes is not None
+        assert "MY_WS" not in _apply(alias_src, a_edit.changes[a_doc.uri])

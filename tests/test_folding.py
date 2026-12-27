@@ -103,3 +103,23 @@ class TestFoldingRanges:
 
         assert (0, 1, None) in tuples
         assert (3, 4, FoldingRangeKind.Comment) in tuples
+
+    def test_empty_doc_unclosed_regions_and_disjoint_import_groups(self):
+        from lark_parser_language_server.folding import compute_folding_ranges
+
+        assert compute_folding_ranges(None, []) == []
+
+        src = (
+            "%import common.WS\n"
+            "%import common.NUMBER\n"
+            "start: NUMBER\n"
+            "%import common.WORD\n"
+            "%import common.LETTER\n"
+            "// region unclosed\n"
+            "// lark-fmt: off\n"
+            'raw: "x"\n'
+        )
+        doc = LarkDocument("file:///disjoint.lark", src)
+        tuples = _ranges_as_tuples(doc)
+        assert (0, 1, FoldingRangeKind.Imports) in tuples
+        assert (3, 4, FoldingRangeKind.Imports) in tuples

@@ -246,3 +246,59 @@ class TestRename:
         idx.open_document(imp_f.as_uri(), imp_f.read_text())
         with pytest.raises(JsonRpcInvalidParams, match="collides"):
             rename_symbol(idx, base_doc, 0, 1, "taken")
+
+    def test_rename_same_name_and_invalid_terminal_or_rule_casing(self, tmp_path):
+        src = 'start: TERM\nTERM: "t"\n'
+        g_file = tmp_path / "casing.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        # Renaming a rule to uppercase or terminal to lowercase is rejected
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 0, 1, "START")
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 1, 1, "lower_term")
+
+        # Same-name rename succeeds without raising collision error
+        same = rename_symbol(idx, doc, 1, 1, "TERM")
+        assert same.changes is not None and g_file.as_uri() in same.changes
+
+        # Colliding with a local definition in the origin file raises
+        two_src = 'a: "1"\nb: "2"\nstart: a b\n'
+        two_file = tmp_path / "two.lark"
+        two_file.write_text(two_src, encoding="utf-8")
+        two_doc = idx.open_document(two_file.as_uri(), two_src)
+        with pytest.raises(JsonRpcInvalidParams, match="already defined"):
+            rename_symbol(idx, two_doc, 0, 0, "b")
+
+    def test_rename_stdlib_alias_with_override_and_collision(self, tmp_path):
+        src = (
+            "%import common.WS -> SPACE\n"
+            "%extend SPACE: /[\\t]+/\n"
+            'TAKEN: "x"\n'
+            "start: SPACE\n"
+            "%ignore SPACE\n"
+        )
+        g_file = tmp_path / "std_al.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams, match="already defined"):
+            rename_symbol(idx, doc, 0, 22, "TAKEN")
+
+        edit = rename_symbol(idx, doc, 0, 22, "BLANK")
+        assert edit.changes is not None
+        edits = edit.changes[g_file.as_uri()]
+        assert len(edits) >= 3  # alias, %extend, usage(s)
+
+    def test_rename_tree_alias_rejects_uppercase(self, tmp_path):
+        src = 'start: "a" -> leaf\n    | "b" -> leaf\n'
+        g_file = tmp_path / "al_bad.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams):
+            rename_symbol(idx, doc, 0, 15, "UPPER_ALIAS")

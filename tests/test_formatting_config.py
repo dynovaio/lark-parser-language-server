@@ -82,3 +82,43 @@ class TestFormattingConfig:
             None, fallback_settings={"alignColons": "none"}
         )
         assert infer_document_colon_column(doc, cfg_none) is None
+
+        # Trailing config with no rule colon lines returns None
+        comment_only = LarkDocument("file:///comments.lark", "// just a comment\n")
+        assert infer_document_colon_column(comment_only, cfg_trailing) is None
+
+    def test_invalid_pyproject_toml_and_non_dict_tables(self, tmp_path):
+        grammar = tmp_path / "g.lark"
+        grammar.write_text('start: "a"\n', encoding="utf-8")
+
+        # Broken TOML should not raise
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[tool.lark.format\nbroken =", encoding="utf-8")
+        assert has_project_formatter_config(grammar) is False
+
+        # Valid TOML without [tool] table
+        pyproject.write_text('[project]\nname = "x"\n', encoding="utf-8")
+        assert has_project_formatter_config(grammar) is False
+
+        # Valid TOML with [tool] but without [tool.lark]
+        pyproject.write_text("[tool.ruff]\nline-length = 88\n", encoding="utf-8")
+        assert has_project_formatter_config(grammar) is False
+
+    def test_resolve_formatter_config_handles_invalid_fallback_values(
+        self, tmp_path, monkeypatch
+    ):
+        from lark_parser_formatter import FormatterConfig
+
+        def _bad_from_dict(_data):
+            raise ValueError("invalid config")
+
+        monkeypatch.setattr(FormatterConfig, "from_dict", staticmethod(_bad_from_dict))
+        missing_grammar = tmp_path / "does_not_exist.lark"
+        cfg = resolve_formatter_config(
+            missing_grammar,
+            fallback_settings={"alignColons": "none"},
+        )
+        assert cfg == resolve_formatter_config(None)
+
+        # None source_path with empty fallback uses defaults
+        assert resolve_formatter_config(None, fallback_settings={}) is not None

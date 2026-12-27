@@ -942,6 +942,84 @@ class TestLarkLanguageServer:
         )
         assert res.changes is not None
 
+    def test_maybe_refresh_code_lenses_handles_support_and_transport_error(
+        self, mocker
+    ):
+        """Verify workspace/codeLens/refresh fires when supported and tolerates errors."""
+        from types import SimpleNamespace
+
+        server = LarkLanguageServer()
+        mocker.patch.object(
+            LarkLanguageServer,
+            "client_capabilities",
+            new_callable=mocker.PropertyMock,
+            return_value=SimpleNamespace(
+                workspace=SimpleNamespace(
+                    code_lens=SimpleNamespace(refresh_support=True)
+                )
+            ),
+        )
+        send_mock = mocker.patch.object(server.lsp, "send_request")
+        server._maybe_refresh_code_lenses()
+        send_mock.assert_called_once()
+
+        send_mock.side_effect = RuntimeError("transport closed")
+        server._maybe_refresh_code_lenses()  # must not raise
+
+    def test_initialize_and_workspace_folder_changes_and_revalidate(
+        self, tmp_path, mocker
+    ):
+        """Cover initialize, didChangeWorkspaceFolders, and _revalidate_all_open_documents."""
+        from lsprotocol.types import (
+            ClientCapabilities,
+            DidChangeWorkspaceFoldersParams,
+            InitializeParams,
+            WorkspaceFolder,
+            WorkspaceFoldersChangeEvent,
+        )
+
+        server = LarkLanguageServer()
+        f1 = tmp_path / "ws1"
+        f2 = tmp_path / "ws2"
+        f1.mkdir()
+        f2.mkdir()
+        server.initialize_handler()(
+            InitializeParams(
+                capabilities=ClientCapabilities(),
+                workspace_folders=[WorkspaceFolder(uri=f1.as_uri(), name="ws1")],
+                initialization_options={
+                    "lark": {"codeLens": {"improvements": {"enabled": True}}}
+                },
+            )
+        )
+        assert server.workspace_index.workspace_roots == [f1]
+        assert server.workspace_index.code_lens_improvements_enabled is True
+
+        server.did_change_workspace_folders_handler()(
+            DidChangeWorkspaceFoldersParams(
+                event=WorkspaceFoldersChangeEvent(
+                    added=[WorkspaceFolder(uri=f2.as_uri(), name="ws2")],
+                    removed=[WorkspaceFolder(uri=f1.as_uri(), name="ws1")],
+                )
+            )
+        )
+        assert server.workspace_index.workspace_roots == [f2]
+
+        # Initialize with root_uri fallback
+        server.initialize_handler()(
+            InitializeParams(capabilities=ClientCapabilities(), root_uri=f1.as_uri())
+        )
+        assert server.workspace_index.workspace_roots == [f1]
+
+        # Revalidate skips exclude_uri
+        pub = mocker.patch.object(server, "_publish_diagnostics")
+        g1 = f1 / "a.lark"
+        g2 = f1 / "b.lark"
+        server.workspace_index.open_document(g1.as_uri(), 'start: "a"\n')
+        server.workspace_index.open_document(g2.as_uri(), 'start: "b"\n')
+        server._revalidate_all_open_documents(exclude_uri=g1.as_uri())
+        pub.assert_called_once_with(g2.as_uri())
+
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""
         # Mock the base class publish_diagnostics method

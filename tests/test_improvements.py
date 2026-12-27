@@ -73,3 +73,35 @@ class TestImprovements:
         assert res_dict == res_obj
         assert any(i["kind"] == "collapse-imports" for i in res_dict)
         assert handler({"textDocument": {"uri": "file:///missing.lark"}}) == []
+
+    def test_improvement_negative_and_edge_cases(self):
+        from lark_parser_language_server.document import LarkDocument
+
+        # Broken syntax (no AST) yields no improvements instead of raising
+        broken = LarkDocument("file:///broken_imp.lark", "start: @@@\n")
+        assert broken.get_document_improvements() == []
+
+        # Bridge with alias or multiple alternatives should NOT trigger inline-bridge
+        # List with extra operator or mismatched inner token should NOT trigger template-candidate
+        # Repeated literal with only 1-char or non-repeated values should NOT trigger extract-literal
+        src = (
+            "start: aliased | not_tpl | single_lit\n"
+            "aliased: expr -> keep_alias\n"
+            'expr: "a"\n'
+            'not_tpl: expr ("," "other")*\n'
+            'single_lit: "unique"\n'
+            "sep_list{item, sep}: item (sep item)*\n"
+            "%import common.WS\n"
+            "%ignore WS\n"
+        )
+        doc = LarkDocument("file:///neg_imp.lark", src)
+        kinds = {imp["kind"] for imp in doc.get_document_improvements()}
+        assert "inline-bridge" not in kinds
+        assert "template-candidate" not in kinds
+        assert "collapse-imports" not in kinds
+        assert "extract-literal" not in kinds
+
+        # Literal-heavy grammar with trailing literal prefix still detects left-factor safely
+        two_alt = 'start: "foo" "bar"\n    | "foo" "baz"\n'
+        doc2 = LarkDocument("file:///two_alt.lark", two_alt)
+        assert any(i["kind"] == "left-factor" for i in doc2.get_document_improvements())

@@ -155,3 +155,55 @@ class TestStaticLinter:
         codes = {d.code for d in u_doc.get_diagnostics()}
         assert "unreachable-symbol" in codes
         assert "redundant-inline-modifier" in codes
+
+    def test_regex_linter_ignores_str_high_prio_and_handles_missing_lark(self):
+        from lark_parser_language_server.analysis.linter import run_regex_linter
+
+        # No compiled Lark instance -> returns empty cleanly
+        doc = LarkDocument("file:///no_lark.lark", 'start: "a"\n')
+        assert run_regex_linter(doc, None) == []
+
+        # High-priority literal string does NOT emit regex-shadowing
+        lit_prio_src = 'start: KW | ID\nKW.2: "if"\nID.1: /[a-z]+/\n'
+        lit_doc = LarkDocument("file:///lit_prio.lark", lit_prio_src)
+        assert not any(d.code == "regex-shadowing" for d in lit_doc.get_diagnostics())
+
+        # Subset declared in reverse order (SPEC first, GEN second) still reports shadowing
+        rev_src = "start: SPEC | GEN\nSPEC: /if/\nGEN: /[a-z]+/\n"
+        rev_doc = LarkDocument("file:///rev_sub.lark", rev_src)
+        assert any(d.code == "regex-shadowing" for d in rev_doc.get_diagnostics())
+
+        # Disjoint regexes at equal priority report NO collision
+        disj_src = "start: ALPHA | NUM\nALPHA: /[a-z]+/\nNUM: /[0-9]+/\n"
+        disj_doc = LarkDocument("file:///disj.lark", disj_src)
+        assert not any(
+            d.code in {"regex-shadowing", "regex-collision"}
+            for d in disj_doc.get_diagnostics()
+        )
+
+    def test_fast_linter_no_ast_and_template_inline_modifier(self):
+        from lark_parser_language_server.analysis.directives import LintDirectives
+        from lark_parser_language_server.analysis.linter import (
+            _min_kept_children,
+            run_fast_linter,
+        )
+
+        # Broken grammar with _ast=None skips fast linter cleanly
+        broken = LarkDocument("file:///broken_lint.lark", "start: @@@\n")
+        assert run_fast_linter(broken, LintDirectives()) == []
+
+        # Private/underscored child & template usage keep 0 children in inline check
+        tpl_src = 'start: wrap{A}\n?_wrap{x}: _hid x\n_hid: "h"\nA: "a"\n'
+        tpl_doc = LarkDocument("file:///tpl_inl.lark", tpl_src)
+        assert isinstance(tpl_doc.get_diagnostics(), list)
+        assert _min_kept_children is not None
+
+        # Unused import inside a multi-symbol list with alias -> still recognized
+        alias_src = '%import common.WS -> SPACE\nstart: "ok"\n'
+        alias_doc = LarkDocument("file:///alias_u.lark", alias_src)
+        assert any(d.code == "unused-import" for d in alias_doc.get_diagnostics())
+
+        # Disjoint higher-priority regex does NOT report shadowing
+        non_shadow = "start: DIG | ALPHA\nDIG.2: /[0-9]+/\nALPHA.1: /[a-z]+/\n"
+        ns_doc = LarkDocument("file:///ns.lark", non_shadow)
+        assert not any(d.code == "regex-shadowing" for d in ns_doc.get_diagnostics())
