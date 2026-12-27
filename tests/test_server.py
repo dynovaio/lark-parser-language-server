@@ -1023,13 +1023,12 @@ class TestLarkLanguageServer:
         lalr_res = server.lalr_state_graph_handler()(lalr_params)
         assert lalr_res["ok"] is True
 
-        # lark/parsePreview
+        # lark/parsePreview accepting "input" alias and omitted startRule
         prev_params = _deserialize(
             PARSE_PREVIEW_METHOD,
             {
                 "textDocument": {"uri": uri},
-                "inputText": "1+1",
-                "startRule": "start",
+                "input": "1+1",
                 "parser": "earley",
                 "lexer": "auto",
                 "ambiguity": "resolve",
@@ -1040,7 +1039,9 @@ class TestLarkLanguageServer:
         )
         prev_res = server.parse_preview_handler()(prev_params)
         assert prev_res["ok"] is True
-        assert prev_res["parseTree"] is not None
+        assert prev_res["startRule"] == "start"
+        assert prev_res["parseTree"]["id"] == "n0"
+        assert "expr" in prev_res["availableStartRules"]
 
     def test_maybe_refresh_code_lenses_handles_support_and_transport_error(
         self, mocker

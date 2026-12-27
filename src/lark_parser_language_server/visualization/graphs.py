@@ -570,10 +570,13 @@ def build_lalr_state_graph(
             "reductions": reductions,
         }
         for sym in sorted(itemset.transitions.keys(), key=lambda s: str(s.name)):
+            target_id = state_ids[itemset.transitions[sym]]
             all_transitions.append(
                 {
                     "from": sid,
-                    "to": state_ids[itemset.transitions[sym]],
+                    "to": target_id,
+                    "source": sid,
+                    "target": target_id,
                     "symbol": _unmangle_rule_name(str(sym.name)),
                     "isTerminal": bool(sym.is_term),
                 }

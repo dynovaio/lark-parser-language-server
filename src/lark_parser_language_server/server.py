@@ -837,10 +837,10 @@ class LarkLanguageServer(LanguageServer):
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
-            input_text = _extract_param(plain_params, "inputText", "input_text", "")
-            start_rule = _extract_param(
-                plain_params, "startRule", "start_rule", "start"
-            )
+            input_text = _extract_param(plain_params, "inputText", "input_text", None)
+            if input_text is None:
+                input_text = _extract_param(plain_params, "input", "input", "")
+            start_rule = _extract_param(plain_params, "startRule", "start_rule", None)
             parser = _extract_param(plain_params, "parser", "parser", "earley")
             lexer = _extract_param(plain_params, "lexer", "lexer", "auto")
             ambiguity = _extract_param(
@@ -867,7 +867,7 @@ class LarkLanguageServer(LanguageServer):
                 start_rule=(
                     str(start_rule)
                     if isinstance(start_rule, str) and start_rule
-                    else "start"
+                    else None
                 ),
                 parser=str(parser) if isinstance(parser, str) else "earley",
                 lexer=str(lexer) if isinstance(lexer, str) else "auto",

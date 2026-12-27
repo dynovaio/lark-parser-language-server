@@ -18,9 +18,11 @@ from lark.exceptions import (
     UnexpectedToken,
 )
 
+from lark_parser_language_server.analysis.directives import parse_lint_directives
 from lark_parser_language_server.analysis.lalr_analyzer import (
     _build_earley_kwargs,
     _normalize_source_for_validation,
+    _select_start_rules,
     _unmangle_rule_name,
 )
 from lark_parser_language_server.symbol_table.symbol import Range as SymbolRange
@@ -253,17 +255,18 @@ class _TreeSerializer:
         if self.count >= self.max_nodes:
             self.truncated = True
             return None
+        node_id = f"n{self.count}"
         self.count += 1
 
         if node is None:
-            return {"kind": "none", "label": "∅"}
+            return {"id": node_id, "kind": "none", "label": "∅"}
         if isinstance(node, Token):
-            return self._serialize_token(node)
+            return self._serialize_token(node, node_id)
         if isinstance(node, Tree):
-            return self._serialize_tree(node)
-        return {"kind": "token", "label": str(node), "value": str(node)}
+            return self._serialize_tree(node, node_id)
+        return {"id": node_id, "kind": "token", "label": str(node), "value": str(node)}
 
-    def _serialize_token(self, tok: Token) -> dict[str, Any]:
+    def _serialize_token(self, tok: Token, node_id: str) -> dict[str, Any]:
         start_line = (tok.line or 1) - 1
         start_col = (tok.column or 1) - 1
         end_line = (tok.end_line or tok.line or 1) - 1
@@ -274,6 +277,7 @@ class _TreeSerializer:
         end_off = tok.end_pos if tok.end_pos is not None else start_off + len(tok)
         lookup = _unmangle_rule_name(tok.type)
         return {
+            "id": node_id,
             "kind": "token",
             "label": tok.type,
             "type": tok.type,
@@ -300,7 +304,7 @@ class _TreeSerializer:
         )
         return rng, (min(starts) if starts else None), (max(ends) if ends else None)
 
-    def _serialize_tree(self, tree: Tree[Any]) -> dict[str, Any]:
+    def _serialize_tree(self, tree: Tree[Any], node_id: str) -> dict[str, Any]:
         data_name = str(tree.data)
         children: list[dict[str, Any]] = []
         for child in tree.children:
@@ -323,6 +327,7 @@ class _TreeSerializer:
 
         if data_name == "_ambig":
             return {
+                "id": node_id,
                 "kind": "ambig",
                 "label": "_ambig",
                 "ambiguityCount": len(tree.children),
@@ -335,6 +340,7 @@ class _TreeSerializer:
         lookup = _unmangle_rule_name(data_name)
         info = self.origin_index.get(lookup)
         return {
+            "id": node_id,
             "kind": "rule",
             "label": data_name,
             "ruleName": info.origin_rule_name if info is not None else lookup,
@@ -486,7 +492,7 @@ class PlaygroundRunner:
         doc: LarkDocument,
         *,
         input_text: str,
-        start_rule: str = "start",
+        start_rule: str | None = None,
         parser: str = "earley",
         lexer: str = "auto",
         ambiguity: str = "resolve",
@@ -507,6 +513,27 @@ class PlaygroundRunner:
                 "resolved automatically under LALR."
             )
 
+        declared_only = set(doc._get_unimplemented_declared_rules())
+        available_start_rules = list(
+            dict.fromkeys(
+                d.name
+                for d in doc._symbol_table.get_rule_definitions()
+                if not d.children and d.name not in declared_only
+            )
+        )
+        if start_rule:
+            effective_start = start_rule
+        else:
+            directives = parse_lint_directives(doc.lines)
+            selected, _ = _select_start_rules(
+                doc, directives, workspace_index.analysis_start_rules
+            )
+            effective_start = (
+                selected[0]
+                if selected
+                else (available_start_rules[0] if available_start_rules else "start")
+            )
+
         effective_lexer = _resolve_lexer(parser_mode, lexer)
         clamped_timeout = max(_MIN_TIMEOUT_MS, min(_MAX_TIMEOUT_MS, int(timeout_ms)))
         closure_docs = _compute_closure_docs(workspace_index, doc)
@@ -518,7 +545,7 @@ class PlaygroundRunner:
         cache_key = _CacheKey(
             uri=doc.uri,
             closure_sha256=closure_hash,
-            start_rule=start_rule,
+            start_rule=effective_start,
             parser_mode=parser_mode,
             lexer_mode=effective_lexer,
             ambiguity=effective_ambiguity,
@@ -531,13 +558,14 @@ class PlaygroundRunner:
                 cache_key, normalized_source, kwargs
             )
             tokens = _collect_tokens(lark_inst, input_text, origin_index)
-            tree = lark_inst.parse(input_text, start=start_rule)
+            tree = lark_inst.parse(input_text, start=effective_start)
             serializer = _TreeSerializer(origin_index)
             serialized_tree = serializer.serialize(tree)
             return {
                 "ok": True,
                 "uri": doc.uri,
-                "startRule": start_rule,
+                "startRule": effective_start,
+                "availableStartRules": available_start_rules,
                 "parser": parser_mode,
                 "lexer": effective_lexer,
                 "ambiguity": effective_ambiguity,
@@ -558,7 +586,8 @@ class PlaygroundRunner:
             return {
                 "ok": False,
                 "uri": doc.uri,
-                "startRule": start_rule,
+                "startRule": effective_start,
+                "availableStartRules": available_start_rules,
                 "parser": parser_mode,
                 "lexer": effective_lexer,
                 "ambiguity": effective_ambiguity,
@@ -588,7 +617,8 @@ class PlaygroundRunner:
             return {
                 "ok": False,
                 "uri": doc.uri,
-                "startRule": start_rule,
+                "startRule": effective_start,
+                "availableStartRules": available_start_rules,
                 "parser": parser_mode,
                 "lexer": effective_lexer,
                 "ambiguity": effective_ambiguity,

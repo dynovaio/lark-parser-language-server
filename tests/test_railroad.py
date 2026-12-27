@@ -148,3 +148,66 @@ def test_railroad_override_extend_and_fallback_ast(tmp_path: Path) -> None:
     ws.open_document(uri, 'start: "a" |\n')
     recovered = build_railroad_model(ws, ws.open_documents[uri])
     assert len(recovered["diagrams"]) >= 1
+
+
+def test_railroad_include_imported_and_template_arg_variants(tmp_path: Path) -> None:
+    from lark_parser_language_server.visualization.railroad import (
+        _apply_quantifiers,
+        _parse_regex_literal,
+        _parse_repeat_bounds,
+    )
+
+    lib_src = 'wrap{x}: "(" x ")"\npair{a, b}: a b\nLIB_TOK: "lib"\nlib_rule: LIB_TOK\n'
+    main_src = (
+        "%import common.NUMBER\n"
+        "%import .lib (wrap, pair, LIB_TOK, lib_rule)\n"
+        'start: wrap{NUMBER} pair{"a".."z", wrap{lib_rule}} pair{"k", missing_sym}\n'
+    )
+    ws = WorkspaceIndex(workspace_roots=[tmp_path])
+    lib_path = tmp_path / "lib.lark"
+    main_path = tmp_path / "main.lark"
+    lib_path.write_text(lib_src, encoding="utf-8")
+    main_path.write_text(main_src, encoding="utf-8")
+    ws.open_document(from_fs_path(str(lib_path)), lib_src)
+    main_uri = from_fs_path(str(main_path))
+    ws.open_document(main_uri, main_src)
+
+    # include_imported=True without rule_name collects imported rules & terminals.
+    full = build_railroad_model(
+        ws, ws.open_documents[main_uri], include_imported=True, include_terminals=True
+    )
+    full_names = {d["name"] for d in full["diagrams"]}
+    assert {"start", "lib_rule", "LIB_TOK", "NUMBER", "wrap", "pair"} <= full_names
+
+    # include_imported=True with include_terminals=False excludes imported terminals.
+    no_terms = build_railroad_model(
+        ws, ws.open_documents[main_uri], include_imported=True, include_terminals=False
+    )
+    no_term_names = {d["name"] for d in no_terms["diagrams"]}
+    assert "lib_rule" in no_term_names
+    assert "LIB_TOK" not in no_term_names
+    assert "NUMBER" not in no_term_names
+
+    # TemplateUsage argument variants: terminal (stdlib), char_range, nested template_call.
+    start_items = {d["name"]: d for d in full["diagrams"]}["start"]["root"]["items"]
+    assert start_items[0]["arguments"][0]["type"] == "terminal"
+    assert start_items[0]["arguments"][0]["isStdlib"] is True
+    assert start_items[1]["arguments"][0]["type"] == "char_range"
+    assert start_items[1]["arguments"][1]["type"] == "template_call"
+    assert start_items[2]["arguments"][1]["targetUri"] is None
+
+    # Helper edge cases.
+    assert _parse_repeat_bounds(["~"]) is None
+    assert _parse_repeat_bounds(["~", "x"]) is None
+    assert _parse_repeat_bounds(["~", "2", "x"]) == (2, 2)
+    assert _parse_repeat_bounds(["~", "2", "..", "5"]) == (2, 5)
+    assert _parse_repeat_bounds(["~", "2", "..", "x"]) is None
+    assert _parse_regex_literal("plain") == {
+        "type": "regex",
+        "pattern": "plain",
+        "flags": "",
+    }
+    assert _apply_quantifiers({"type": "empty"}, ["?"]) == {
+        "type": "optional",
+        "item": {"type": "empty"},
+    }

@@ -77,6 +77,11 @@ def test_lalr_state_graph_determinism_conflicts_filter_and_truncation(
     assert first == second
     assert any(c["kind"] == "shift_reduce" for c in first["conflicts"])
     assert any(s["hasConflict"] for s in first["states"])
+    assert first["transitions"]
+    assert all(
+        tr["source"] == tr["from"] and tr["target"] == tr["to"]
+        for tr in first["transitions"]
+    )
 
     # Rule filter keeps matching states + 1-hop neighbors.
     filtered = build_lalr_state_graph(ws, ws.open_documents[uri], rule_filter="expr")

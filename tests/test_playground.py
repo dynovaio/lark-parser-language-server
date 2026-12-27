@@ -137,3 +137,31 @@ def test_playground_error_diagnostics(tmp_path: Path) -> None:
     assert tok_err["ok"] is False
     assert tok_err["error"]["kind"] == "unexpected_token"
     assert tok_err["error"]["character"] == 2
+    assert "start" in tok_err["availableStartRules"]
+
+
+def test_playground_auto_start_rule_and_node_ids(tmp_path: Path) -> None:
+    source = (
+        "// lark-lint: start=program\n"
+        "helper{x}: x\n"
+        'program: "ok" | other\n'
+        'other: "no"\n'
+    )
+    ws, uri = _open(tmp_path, "auto_start.lark", source)
+    runner = PlaygroundRunner()
+
+    res = runner.run(ws, ws.open_documents[uri], input_text="ok")
+    assert res["ok"] is True
+    assert res["startRule"] == "program"
+    assert res["availableStartRules"] == ["program", "other"]
+    assert res["parseTree"]["id"] == "n0"
+
+    def _collect_ids(node: dict) -> list[str]:
+        ids = [node["id"]]
+        for ch in node.get("children", []):
+            ids.extend(_collect_ids(ch))
+        return ids
+
+    all_ids = _collect_ids(res["parseTree"])
+    assert len(all_ids) == len(set(all_ids))
+    assert all(nid.startswith("n") and nid[1:].isdigit() for nid in all_ids)
