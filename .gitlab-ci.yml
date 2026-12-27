@@ -118,6 +118,7 @@ package:dev:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
       artifacts: true
   before_script:
@@ -140,6 +141,7 @@ package:validate:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
   before_script:
     - pip install --no-cache-dir uv
@@ -156,6 +158,7 @@ package:tag:
   image: python:3.14-slim
   needs:
     - job: lint:codequality
+    - job: test:py311
     - job: test
   before_script:
     - pip install --no-cache-dir uv
