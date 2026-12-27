@@ -72,6 +72,7 @@ from pygls.server import LanguageServer
 from lark_parser_language_server import __version__
 from lark_parser_language_server.code_lens import compute_code_lenses
 from lark_parser_language_server.document import LarkDocument
+from lark_parser_language_server.playground.runner import PlaygroundRunner
 from lark_parser_language_server.refactoring.actions import execute_refactoring
 from lark_parser_language_server.refactoring.quick_fixes import compute_code_actions
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
@@ -90,6 +91,7 @@ REFACTORING_EDITS_METHOD = "lark/refactoringEdits"
 RAILROAD_MODEL_METHOD = "lark/railroadModel"
 DEPENDENCY_GRAPH_METHOD = "lark/dependencyGraph"
 LALR_STATE_GRAPH_METHOD = "lark/lalrStateGraph"
+PARSE_PREVIEW_METHOD = "lark/parsePreview"
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +183,7 @@ class LarkLanguageServer(LanguageServer):
             text_document_sync_kind=TextDocumentSyncKind.Full,
         )
         self.workspace_index = WorkspaceIndex()
+        self.playground_runner = PlaygroundRunner()
         self.documents: dict[str, LarkDocument] = self.workspace_index.open_documents
         self.scheduler = TwoPhaseAnalysisScheduler(
             workspace_index=self.workspace_index,
@@ -248,6 +251,7 @@ class LarkLanguageServer(LanguageServer):
             RAILROAD_MODEL_METHOD: self.railroad_model_handler(),
             DEPENDENCY_GRAPH_METHOD: self.dependency_graph_handler(),
             LALR_STATE_GRAPH_METHOD: self.lalr_state_graph_handler(),
+            PARSE_PREVIEW_METHOD: self.parse_preview_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -289,6 +293,12 @@ class LarkLanguageServer(LanguageServer):
         )
         if isinstance(imp_lens, bool):
             self.workspace_index.code_lens_improvements_enabled = imp_lens
+
+        playground_lens = _extract_lark_setting(
+            settings, "lark.codeLens.playground.enabled", None
+        )
+        if isinstance(playground_lens, bool):
+            self.workspace_index.code_lens_playground_enabled = playground_lens
 
     def _apply_debounce_settings(self, settings: Any) -> None:
         diag_ms = _extract_lark_setting(
@@ -788,6 +798,50 @@ class LarkLanguageServer(LanguageServer):
             )
 
         return _lalr_state_graph
+
+    def parse_preview_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _parse_preview(params: Any) -> dict[str, Any]:
+            """Run cached in-memory parse preview for ``lark/parsePreview``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            input_text = _extract_param(params, "inputText", "input_text", "")
+            start_rule = _extract_param(params, "startRule", "start_rule", "start")
+            parser = _extract_param(params, "parser", "parser", "earley")
+            lexer = _extract_param(params, "lexer", "lexer", "auto")
+            ambiguity = _extract_param(params, "ambiguity", "ambiguity", "resolve")
+            keep_all_tokens = bool(
+                _extract_param(params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            maybe_placeholders = bool(
+                _extract_param(params, "maybePlaceholders", "maybe_placeholders", False)
+            )
+            raw_timeout = _extract_param(params, "timeoutMs", "timeout_ms", 2000)
+            timeout_ms = (
+                int(raw_timeout)
+                if isinstance(raw_timeout, int) and not isinstance(raw_timeout, bool)
+                else 2000
+            )
+            return self.playground_runner.run(
+                self.workspace_index,
+                self.documents[uri],
+                input_text=str(input_text),
+                start_rule=(
+                    str(start_rule)
+                    if isinstance(start_rule, str) and start_rule
+                    else "start"
+                ),
+                parser=str(parser) if isinstance(parser, str) else "earley",
+                lexer=str(lexer) if isinstance(lexer, str) else "auto",
+                ambiguity=str(ambiguity) if isinstance(ambiguity, str) else "resolve",
+                keep_all_tokens=keep_all_tokens,
+                maybe_placeholders=maybe_placeholders,
+                timeout_ms=timeout_ms,
+            )
+
+        return _parse_preview
 
     def document_formatting_handler(
         self,

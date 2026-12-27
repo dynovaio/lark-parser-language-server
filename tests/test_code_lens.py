@@ -54,6 +54,33 @@ class TestCodeLens:
         idx.code_lens_references_enabled = False
         assert compute_code_lenses(idx, main_doc) == []
 
+    def test_playground_code_lens_disabled_by_default_and_toggleable(self, tmp_path):
+        src = '%declare ext_rule\nstart: sep{item}\nsep{x}: x+\nitem: "a"\n'
+        doc_file = tmp_path / "play.lark"
+        doc_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(doc_file.as_uri(), src)
+
+        default_lenses = compute_code_lenses(idx, doc)
+        assert not any(
+            cl.command is not None
+            and cl.command.command == "lark-parser.openPlayground"
+            for cl in default_lenses
+        )
+
+        idx.code_lens_playground_enabled = True
+        enabled_lenses = [
+            cl
+            for cl in compute_code_lenses(idx, doc)
+            if cl.command is not None
+            and cl.command.command == "lark-parser.openPlayground"
+        ]
+        names = [cl.command.arguments[1] for cl in enabled_lenses if cl.command]
+        assert names == ["start", "item"]
+        assert all(
+            cl.command.title == "▶ Test Rule" for cl in enabled_lenses if cl.command
+        )
+
 
 class TestDocumentImportsEndpoint:
     def test_document_imports_with_pygls_object_and_dict(self, tmp_path):

@@ -60,6 +60,7 @@ from lark_parser_language_server.server import (
     DOCUMENT_IMPORTS_METHOD,
     DOCUMENT_IMPROVEMENTS_METHOD,
     LALR_STATE_GRAPH_METHOD,
+    PARSE_PREVIEW_METHOD,
     RAILROAD_MODEL_METHOD,
     REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
@@ -124,6 +125,7 @@ class TestLarkLanguageServer:
             DOCUMENT_IMPORTS_METHOD,
             DOCUMENT_IMPROVEMENTS_METHOD,
             LALR_STATE_GRAPH_METHOD,
+            PARSE_PREVIEW_METHOD,
             RAILROAD_MODEL_METHOD,
             REFACTORING_EDITS_METHOD,
         }

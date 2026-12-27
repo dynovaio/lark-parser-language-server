@@ -226,6 +226,7 @@ class WorkspaceIndex:
     import_paths: list[str]
     code_lens_references_enabled: bool
     code_lens_improvements_enabled: bool
+    code_lens_playground_enabled: bool
     analysis_parser: Literal["earley", "lalr", "both"]
     analysis_start_rules: list[str]
     diagnostics_debounce_ms: int
@@ -247,6 +248,7 @@ class WorkspaceIndex:
         self.import_paths = list(import_paths or [])
         self.code_lens_references_enabled = code_lens_references_enabled
         self.code_lens_improvements_enabled = False
+        self.code_lens_playground_enabled = False
         self.analysis_parser = "earley"
         self.analysis_start_rules = ["start"]
         self.diagnostics_debounce_ms = 100
@@ -477,6 +479,41 @@ class WorkspaceIndex:
             visited=visited,
         )
 
+    def _resolve_aliased_import_origin(
+        self,
+        doc: LarkDocument,
+        local_name: str,
+        seen: set[tuple[str, str]],
+    ) -> tuple[LarkDocument, Definition] | None:
+        for defs in doc._symbol_table.definitions.values():
+            for d in defs:
+                if not (
+                    (d.directives & Directives.IMPORTED)
+                    and isinstance(d.ast_node, Import)
+                    and d.ast_node.alias is not None
+                    and any(str(s) == local_name for s in d.ast_node.symbols)
+                ):
+                    continue
+                _, target_doc = self.resolve_import_module(doc, d.ast_node.path)
+                if target_doc is not None:
+                    return self.resolve_symbol_origin(
+                        target_doc, local_name, prefer_imported=False, visited=seen
+                    )
+        return None
+
+    def _first_imported_origin(
+        self,
+        doc: LarkDocument,
+        local_name: str,
+        imported_defs: list[Definition],
+        seen: set[tuple[str, str]],
+    ) -> tuple[LarkDocument, Definition]:
+        for imp_def in imported_defs:
+            origin = self._imported_origin_for_def(doc, local_name, imp_def, seen)
+            if origin is not None:
+                return origin
+        return (doc, imported_defs[0])
+
     def resolve_symbol_origin(
         self,
         doc: LarkDocument,
@@ -494,24 +531,7 @@ class WorkspaceIndex:
 
         definitions = doc._symbol_table.definitions.get(local_name) or []
         if not definitions:
-            # Handle cursor on the original name `ORIG` in `%import mod.ORIG -> ALIAS`
-            for defs in doc._symbol_table.definitions.values():
-                for d in defs:
-                    if (
-                        (d.directives & Directives.IMPORTED)
-                        and isinstance(d.ast_node, Import)
-                        and d.ast_node.alias is not None
-                        and any(str(s) == local_name for s in d.ast_node.symbols)
-                    ):
-                        _, target_doc = self.resolve_import_module(doc, d.ast_node.path)
-                        if target_doc is not None:
-                            return self.resolve_symbol_origin(
-                                target_doc,
-                                local_name,
-                                prefer_imported=False,
-                                visited=seen,
-                            )
-            return None
+            return self._resolve_aliased_import_origin(doc, local_name, seen)
 
         imported_defs = [
             d for d in definitions if bool(d.directives & Directives.IMPORTED)
@@ -519,22 +539,11 @@ class WorkspaceIndex:
         primary_defs = [d for d in definitions if _is_primary_definition(d)]
 
         if prefer_imported and imported_defs:
-            for imp_def in imported_defs:
-                origin = self._imported_origin_for_def(doc, local_name, imp_def, seen)
-                if origin is not None:
-                    return origin
-            return (doc, imported_defs[0])
-
+            return self._first_imported_origin(doc, local_name, imported_defs, seen)
         if primary_defs:
             return (doc, primary_defs[0])
-
         if imported_defs:
-            for imp_def in imported_defs:
-                origin = self._imported_origin_for_def(doc, local_name, imp_def, seen)
-                if origin is not None:
-                    return origin
-            return (doc, imported_defs[0])
-
+            return self._first_imported_origin(doc, local_name, imported_defs, seen)
         return (doc, definitions[0])
 
     def _local_names_for_origin(
@@ -575,6 +584,45 @@ class WorkspaceIndex:
                     results.append((local_name, is_aliased))
         return results
 
+    def _collect_definition_references(
+        self,
+        candidate_doc: LarkDocument,
+        definition: Definition,
+        origin_name: str,
+        local_name: str,
+        is_aliased: bool,
+        append: Callable[[Location], None],
+    ) -> None:
+        if definition.directives & Directives.IMPORTED:
+            imp_node = definition.ast_node
+            if not isinstance(imp_node, Import):
+                return
+            for sym_tok in imp_node.symbols:
+                if str(sym_tok) == origin_name or (
+                    not is_aliased and str(sym_tok) == local_name
+                ):
+                    append(
+                        Location(
+                            uri=candidate_doc.uri,
+                            range=Range.from_token(sym_tok).to_lsp_range(),
+                        )
+                    )
+            if (
+                is_aliased
+                and imp_node.alias is not None
+                and str(imp_node.alias) == local_name
+            ):
+                append(
+                    Location(
+                        uri=candidate_doc.uri,
+                        range=Range.from_token(imp_node.alias).to_lsp_range(),
+                    )
+                )
+        elif definition.directives & (Directives.OVERRIDED | Directives.EXTENDED):
+            append(
+                definition.to_lsp_location(candidate_doc.uri, use_selection_range=True)
+            )
+
     def find_all_references(
         self,
         doc: LarkDocument,
@@ -611,54 +659,46 @@ class WorkspaceIndex:
             known_docs.append(origin_doc)
 
         for candidate_doc in known_docs:
-            pairs = self._local_names_for_origin(candidate_doc, origin_doc, origin_name)
-            for local_name, is_aliased in pairs:
+            for local_name, is_aliased in self._local_names_for_origin(
+                candidate_doc, origin_doc, origin_name
+            ):
                 for definition in candidate_doc._symbol_table.definitions.get(
                     local_name, []
                 ):
                     if candidate_doc.uri == origin_doc.uri and definition is origin_def:
                         continue
-                    if definition.directives & Directives.IMPORTED:
-                        imp_node = definition.ast_node
-                        if isinstance(imp_node, Import):
-                            for sym_tok in imp_node.symbols:
-                                if str(sym_tok) == origin_name or (
-                                    not is_aliased and str(sym_tok) == local_name
-                                ):
-                                    _append(
-                                        Location(
-                                            uri=candidate_doc.uri,
-                                            range=Range.from_token(
-                                                sym_tok
-                                            ).to_lsp_range(),
-                                        )
-                                    )
-                            if (
-                                is_aliased
-                                and imp_node.alias is not None
-                                and str(imp_node.alias) == local_name
-                            ):
-                                _append(
-                                    Location(
-                                        uri=candidate_doc.uri,
-                                        range=Range.from_token(
-                                            imp_node.alias
-                                        ).to_lsp_range(),
-                                    )
-                                )
-                    elif definition.directives & (
-                        Directives.OVERRIDED | Directives.EXTENDED
-                    ):
-                        _append(
-                            definition.to_lsp_location(
-                                candidate_doc.uri, use_selection_range=True
-                            )
-                        )
-
+                    self._collect_definition_references(
+                        candidate_doc,
+                        definition,
+                        origin_name,
+                        local_name,
+                        is_aliased,
+                        _append,
+                    )
                 for ref in candidate_doc._symbol_table.references.get(local_name, []):
                     _append(ref.to_lsp_location(uri=candidate_doc.uri))
 
         return locations
+
+    def _scan_dir_modules(
+        self,
+        base_dir: Path,
+        source_path: Path | None,
+        *,
+        prefix: str = "",
+    ) -> list[str]:
+        if not base_dir.is_dir():
+            return []
+        found: list[str] = []
+        resolved_source = source_path.resolve() if source_path is not None else None
+        for p in sorted(base_dir.rglob("*.lark")):
+            if any(part in _IGNORED_DIRS for part in p.parts):
+                continue
+            if resolved_source is not None and p.resolve() == resolved_source:
+                continue
+            rel = p.relative_to(base_dir).with_suffix("")
+            found.append(prefix + ".".join(rel.parts))
+        return found
 
     def list_importable_modules(
         self,
@@ -671,14 +711,9 @@ class WorkspaceIndex:
 
         if relative_only:
             if source_path is not None:
-                base_dir = source_path.resolve().parent
-                for p in sorted(base_dir.rglob("*.lark")):
-                    if any(part in _IGNORED_DIRS for part in p.parts):
-                        continue
-                    if p.resolve() == source_path.resolve():
-                        continue
-                    rel = p.relative_to(base_dir).with_suffix("")
-                    mod_name = "." + ".".join(rel.parts)
+                for mod_name in self._scan_dir_modules(
+                    source_path.resolve().parent, source_path, prefix="."
+                ):
                     modules[mod_name] = False
             return sorted(modules.items(), key=lambda item: item[0])
 
@@ -686,16 +721,7 @@ class WorkspaceIndex:
             modules[std_mod] = True
 
         for search_dir in self.resolver.get_effective_import_dirs(source_path):
-            if not search_dir.is_dir():
-                continue
-            for p in sorted(search_dir.rglob("*.lark")):
-                if any(part in _IGNORED_DIRS for part in p.parts):
-                    continue
-                if source_path is not None and p.resolve() == source_path.resolve():
-                    continue
-                rel = p.relative_to(search_dir).with_suffix("")
-                mod_name = ".".join(rel.parts)
-                if mod_name not in modules:
-                    modules[mod_name] = False
+            for mod_name in self._scan_dir_modules(search_dir, source_path):
+                modules.setdefault(mod_name, False)
 
         return sorted(modules.items(), key=lambda item: (not item[1], item[0]))
