@@ -25,6 +25,7 @@ from lark_parser_language_server.formatting import (
     infer_document_colon_column,
     resolve_formatter_config,
 )
+from lark_parser_language_server.parser import PARSER
 from lark_parser_language_server.symbol_table.flags import Directives, Kind
 from lark_parser_language_server.symbol_table.symbol import (
     Position as SymbolPosition,
@@ -134,22 +135,70 @@ def _strip_strings_and_regexes(text: str) -> str:
     return re.sub(r"/(?!\/)(?:\\/|\\\\|[^/])*/[imslux]*", " ", cleaned)
 
 
+def _strip_comments_from_text(text: str) -> str:
+    """Strip ``//`` and ``#`` comments outside strings and regex literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    in_regex = False
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if in_regex:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "/":
+                in_regex = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/":
+            in_regex = True
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _find_literal_occurrences(doc: LarkDocument, text: str) -> list[Range]:
-    """Find non-overlapping occurrences of a literal token across the document."""
+    """Find occurrences of a literal ``STRING``/``REGEXP`` token using ``PARSER.lex``."""
     ranges: list[Range] = []
-    for ln_idx, line in enumerate(doc.lines):
-        start = 0
-        while True:
-            pos = line.find(text, start)
-            if pos == -1:
-                break
-            ranges.append(
-                Range(
-                    start=Position(line=ln_idx, character=pos),
-                    end=Position(line=ln_idx, character=pos + len(text)),
+    try:
+        for tok in PARSER.lex(doc.source):
+            if tok.type in {"STRING", "REGEXP"} and tok.value == text:
+                ranges.append(
+                    SymbolRange.from_token(tok, use_clean_name=False).to_lsp_range()
                 )
-            )
-            start = pos + len(text)
+    except Exception:
+        return []
     return ranges
 
 
@@ -218,7 +267,8 @@ def _extract_definition_body(doc: LarkDocument, stmt: Rule | Term) -> str | None
     full_text = SymbolRange.from_meta(stmt.meta).extract_text(doc.lines)
     if ":" not in full_text:
         return None
-    body = full_text.split(":", 1)[1].strip()
+    raw_body = full_text.split(":", 1)[1]
+    body = _strip_comments_from_text(raw_body).strip()
     return body or None
 
 
@@ -763,6 +813,54 @@ def convert_to_template(
     )
 
 
+def _coerce_lsp_range(raw: Any) -> Range | None:
+    if raw is None:
+        return None
+    if isinstance(raw, Range):
+        return raw
+    if isinstance(raw, dict):
+        s = raw.get("start") or {}
+        e = raw.get("end") or s
+        return Range(
+            start=Position(
+                line=int(s.get("line", 0)),
+                character=int(s.get("character", 0)),
+            ),
+            end=Position(
+                line=int(e.get("line", 0)),
+                character=int(e.get("character", 0)),
+            ),
+        )
+    s = getattr(raw, "start", None)
+    e = getattr(raw, "end", s)
+    if s is None or e is None:
+        return None
+    return Range(
+        start=Position(
+            line=int(getattr(s, "line", 0)),
+            character=int(getattr(s, "character", 0)),
+        ),
+        end=Position(
+            line=int(getattr(e, "line", 0)),
+            character=int(getattr(e, "character", 0)),
+        ),
+    )
+
+
+def _infer_symbols_in_range(doc: LarkDocument, lsp_range: Range) -> list[str]:
+    if doc._ast is None:
+        return []
+    names: list[str] = []
+    for stmt in doc._ast.statements:
+        if not isinstance(stmt, (Rule, Term)):
+            continue
+        rng = SymbolRange.from_meta(stmt.meta)
+        if rng.end.line < lsp_range.start.line or lsp_range.end.line < rng.start.line:
+            continue
+        names.append(str(stmt.name))
+    return names
+
+
 def execute_refactoring(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
@@ -803,7 +901,7 @@ def execute_refactoring(
             workspace_index,
             doc,
             str(symbol),
-            occurrence_range=opts.get("occurrenceRange"),
+            occurrence_range=_coerce_lsp_range(opts.get("occurrenceRange")),
             remove_definition=bool(opts.get("removeDefinition", False)),
         )
     if action == "left_factor":
@@ -822,7 +920,9 @@ def execute_refactoring(
         return inline_import_directive(workspace_index, doc, lsp_range)
     if action == "extract_to_file":
         target_uri = opts.get("targetUri")
-        symbol_names = opts.get("symbolNames") or []
+        symbol_names = opts.get("symbolNames") or _infer_symbols_in_range(
+            doc, lsp_range
+        )
         if not target_uri:
             raise JsonRpcInvalidParams(message="Missing 'targetUri' option.")
         return extract_to_imported_file(

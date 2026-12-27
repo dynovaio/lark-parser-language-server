@@ -290,7 +290,7 @@ def _suppress_diagnostic_action(
     code: str,
     cfg: FormatterConfig,
 ) -> CodeAction:
-    comment = "#" if cfg.comment_style == "hash" else "//"
+    comment = "#" if cfg.comment_style == "#" else "//"
     target_line = diag.range.start.line
     line_text = doc.lines[target_line] if target_line < len(doc.lines) else ""
     indent = line_text[: len(line_text) - len(line_text.lstrip())]
@@ -473,7 +473,49 @@ def _collect_refactoring_actions(
         lsp_range.start.line, lsp_range.start.character
     )
     if sym_info is not None and can_inline_symbol(doc, sym_info[0]):
-        sym_name = sym_info[0]
+        sym_name, start_col, end_col = sym_info
+        occ_range = Range(
+            start=Position(line=lsp_range.start.line, character=start_col),
+            end=Position(line=lsp_range.start.line, character=end_col),
+        )
+        is_reference = any(
+            ref.range.start.line == lsp_range.start.line
+            and ref.range.start.column == start_col
+            for ref in doc._symbol_table.references.get(sym_name, [])
+        )
+        if is_reference:
+            try:
+                edit_one = inline_symbol(
+                    workspace_index,
+                    doc,
+                    sym_name,
+                    occurrence_range=occ_range,
+                    remove_definition=False,
+                )
+                actions.append(
+                    CodeAction(
+                        title=f"Inline '{sym_name}' at this occurrence",
+                        kind=CodeActionKind.RefactorInline,
+                        edit=edit_one,
+                        data={
+                            "action": "inline_symbol",
+                            "symbol": sym_name,
+                            "occurrenceRange": {
+                                "start": {
+                                    "line": occ_range.start.line,
+                                    "character": occ_range.start.character,
+                                },
+                                "end": {
+                                    "line": occ_range.end.line,
+                                    "character": occ_range.end.character,
+                                },
+                            },
+                            "removeDefinition": False,
+                        },
+                    )
+                )
+            except JsonRpcInvalidParams:
+                pass
         try:
             edit_in = inline_symbol(
                 workspace_index, doc, sym_name, remove_definition=True

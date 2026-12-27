@@ -58,9 +58,9 @@ def _make_diag(
 def _is_reexported(doc: LarkDocument, local_name: str) -> bool:
     """Return True if another known workspace grammar imports ``local_name`` from ``doc``."""
     ws = doc._workspace_index
-    if ws is None:
+    if ws is None or not doc._validate_runtime:
         return False
-    for other in ws.open_documents.values():
+    for other in ws.get_all_known_documents():
         if other.uri == doc.uri:
             continue
         for defs in other._symbol_table.definitions.values():
@@ -72,6 +72,11 @@ def _is_reexported(doc: LarkDocument, local_name: str) -> bool:
                 _, target = ws.resolve_import_module(other, d.ast_node.path)
                 if target is not None and target.uri == doc.uri:
                     if any(str(s) == local_name for s in d.ast_node.symbols):
+                        return True
+                    if (
+                        d.ast_node.alias is not None
+                        and str(d.ast_node.alias) == local_name
+                    ):
                         return True
     return False
 

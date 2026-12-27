@@ -234,6 +234,7 @@ class WorkspaceIndex:
     format_settings: dict[str, Any]
     open_documents: dict[str, LarkDocument]
     _disk_cache: dict[Path, tuple[int, LarkDocument]]
+    _loading_paths: set[Path]
     resolver: ImportResolver
 
     def __init__(
@@ -254,6 +255,7 @@ class WorkspaceIndex:
         self.format_settings = {}
         self.open_documents = {}
         self._disk_cache = {}
+        self._loading_paths = set()
         self.resolver = ImportResolver(self)
 
     def _get_open_document_by_path(self, path: Path) -> LarkDocument | None:
@@ -343,14 +345,21 @@ class WorkspaceIndex:
             self._disk_cache.pop(resolved, None)
             return None
 
+        if resolved in self._loading_paths:
+            return None
+
         from lark_parser_language_server.document import LarkDocument
 
-        doc = LarkDocument(
-            _path_to_uri(resolved),
-            source,
-            workspace_index=self,
-            validate_runtime=False,
-        )
+        self._loading_paths.add(resolved)
+        try:
+            doc = LarkDocument(
+                _path_to_uri(resolved),
+                source,
+                workspace_index=self,
+                validate_runtime=False,
+            )
+        finally:
+            self._loading_paths.discard(resolved)
         self._disk_cache[resolved] = (mtime_ns, doc)
         return doc
 
