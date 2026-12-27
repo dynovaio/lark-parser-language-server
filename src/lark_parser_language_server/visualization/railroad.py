@@ -21,6 +21,10 @@ from lark_parser_language_server.syntax_tree.nodes import (
     Term,
 )
 from lark_parser_language_server.syntax_tree.nodes import Range as CharRangeNode
+from lark_parser_language_server.visualization.common import (
+    is_stdlib_document,
+    serialize_symbol_range,
+)
 
 if TYPE_CHECKING:
     from lark_parser_language_server.document import LarkDocument
@@ -28,13 +32,6 @@ if TYPE_CHECKING:
 
 _MAX_TEMPLATE_DEPTH = 4
 _REGEX_SPLIT_RE = re.compile(r"^/(.*)/([imslux]*)$", re.DOTALL)
-
-
-def _serialize_symbol_range(rng: SymbolRange) -> dict[str, dict[str, int]]:
-    return {
-        "start": {"line": rng.start.line, "character": rng.start.column},
-        "end": {"line": rng.end.line, "character": rng.end.column},
-    }
 
 
 def _parse_string_literal(raw: str) -> dict[str, Any]:
@@ -162,20 +159,21 @@ def _resolve_symbol_target(
     if origin is None:
         return False, None, None
     origin_doc, origin_def = origin
-    is_stdlib = False
-    if origin_doc._source_path is not None:
-        from lark_parser_language_server.workspace import STDLIB_GRAMMARS_DIR
-
-        try:
-            origin_doc._source_path.resolve().relative_to(STDLIB_GRAMMARS_DIR)
-            is_stdlib = True
-        except ValueError:
-            is_stdlib = False
     return (
-        is_stdlib,
+        is_stdlib_document(origin_doc),
         origin_doc.uri,
-        _serialize_symbol_range(origin_def.selection_range),
+        serialize_symbol_range(origin_def.selection_range),
     )
+
+
+def _unwrap_statement(stmt: Any) -> tuple[Rule | Term, str | None] | None:
+    if isinstance(stmt, (Rule, Term)):
+        return stmt, None
+    if isinstance(stmt, Override):
+        return stmt.definition, "override"
+    if isinstance(stmt, Extend):
+        return stmt.definition, "extend"
+    return None
 
 
 @dataclass
@@ -200,21 +198,11 @@ def _consolidate_statements(doc: LarkDocument) -> list[_ConsolidatedDef]:
     defs_map: dict[str, _ConsolidatedDef] = {}
 
     for stmt in ast.statements:
-        directive: str | None = None
-        target: Rule | Term | None = None
-        if isinstance(stmt, (Rule, Term)):
-            target = stmt
-        elif isinstance(stmt, Override):
-            target = stmt.definition
-            directive = "override"
-        elif isinstance(stmt, Extend):
-            target = stmt.definition
-            directive = "extend"
-        if target is None:
+        unwrapped = _unwrap_statement(stmt)
+        if unwrapped is None:
             continue
-
+        target, directive = unwrapped
         name = str(target.name)
-        kind = "rule" if isinstance(target, Rule) else "terminal"
         if directive == "extend" and name in defs_map:
             defs_map[name].expansions.extend(target.expansions)
             defs_map[name].directive = "extend"
@@ -222,7 +210,7 @@ def _consolidate_statements(doc: LarkDocument) -> list[_ConsolidatedDef]:
 
         entry = _ConsolidatedDef(
             name=name,
-            kind=kind,
+            kind="rule" if isinstance(target, Rule) else "terminal",
             modifiers=list(target.modifiers),
             parameters=[str(p) for p in target.parameters],
             priority=int(target.priority or 0),
@@ -410,8 +398,8 @@ def _build_diagram_entry(
         seen_refs=set(),
     )
     root = _serialize_expansions(entry.expansions, ctx)
-    full_range = _serialize_symbol_range(SymbolRange.from_meta(entry.node.meta))
-    sel_range = _serialize_symbol_range(SymbolRange.from_token(entry.node.name))
+    full_range = serialize_symbol_range(SymbolRange.from_meta(entry.node.meta))
+    sel_range = serialize_symbol_range(SymbolRange.from_token(entry.node.name))
     return {
         "name": entry.name,
         "kind": entry.kind,
