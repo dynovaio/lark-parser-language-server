@@ -172,6 +172,43 @@ def _get_entry_roots(doc: LarkDocument, directives: LintDirectives) -> list[str]
     return [r for r in candidates if r in local_rules]
 
 
+def _collect_symbol_deps(
+    doc: LarkDocument,
+    roots: set[str],
+) -> dict[str, set[str]]:
+    deps: dict[str, set[str]] = {}
+    if doc._ast is None:
+        return deps
+    for stmt in doc._ast.statements:
+        if isinstance(stmt, Ignore):
+            _collect_refs_in_expansions(stmt.expansions, roots)
+        elif isinstance(stmt, (Rule, Term)):
+            _collect_refs_in_expansions(
+                stmt.expansions, deps.setdefault(str(stmt.name), set())
+            )
+        elif isinstance(stmt, (Override, Extend)):
+            _collect_refs_in_expansions(
+                stmt.definition.expansions,
+                deps.setdefault(str(stmt.definition.name), set()),
+            )
+    return deps
+
+
+def _compute_reachable_symbols(
+    roots: set[str],
+    deps: dict[str, set[str]],
+) -> set[str]:
+    reachable: set[str] = set(roots)
+    queue: deque[str] = deque(roots)
+    while queue:
+        current = queue.popleft()
+        for target in deps.get(current, ()):
+            if target not in reachable:
+                reachable.add(target)
+                queue.append(target)
+    return reachable
+
+
 def _lint_unreachable_symbols(
     doc: LarkDocument,
     directives: LintDirectives,
@@ -184,29 +221,11 @@ def _lint_unreachable_symbols(
         return []
 
     roots: set[str] = set(entry_roots)
-    deps: dict[str, set[str]] = {}
-    for stmt in doc._ast.statements:
-        if isinstance(stmt, Ignore):
-            _collect_refs_in_expansions(stmt.expansions, roots)
-        elif isinstance(stmt, (Rule, Term)):
-            bucket = deps.setdefault(str(stmt.name), set())
-            _collect_refs_in_expansions(stmt.expansions, bucket)
-        elif isinstance(stmt, (Override, Extend)):
-            bucket = deps.setdefault(str(stmt.definition.name), set())
-            _collect_refs_in_expansions(stmt.definition.expansions, bucket)
-
-    for name in doc._symbol_table.definitions:
-        if _is_reexported(doc, name):
-            roots.add(name)
-
-    reachable: set[str] = set(roots)
-    queue: deque[str] = deque(roots)
-    while queue:
-        current = queue.popleft()
-        for target in deps.get(current, ()):
-            if target not in reachable:
-                reachable.add(target)
-                queue.append(target)
+    deps = _collect_symbol_deps(doc, roots)
+    roots.update(
+        name for name in doc._symbol_table.definitions if _is_reexported(doc, name)
+    )
+    reachable = _compute_reachable_symbols(roots, deps)
 
     diagnostics: list[Diagnostic] = []
     for name, defs in doc._symbol_table.definitions.items():
@@ -285,18 +304,12 @@ def _expansion_is_productive(
     )
 
 
-def _lint_unproductive_recursion(doc: LarkDocument) -> list[Diagnostic]:
-    if doc._ast is None:
-        return []
-
+def _collect_rule_bodies(
+    doc: LarkDocument,
+) -> dict[str, list[tuple[list[Expansion], set[str]]]]:
     rule_bodies: dict[str, list[tuple[list[Expansion], set[str]]]] = {}
-    declared_or_imported: set[str] = set()
-    for name, defs in doc._symbol_table.definitions.items():
-        if any(
-            d.directives & (Directives.DECLARED | Directives.IMPORTED) for d in defs
-        ):
-            declared_or_imported.add(name)
-
+    if doc._ast is None:
+        return rule_bodies
     for stmt in doc._ast.statements:
         if isinstance(stmt, Rule):
             params = {str(p) for p in stmt.parameters}
@@ -311,9 +324,15 @@ def _lint_unproductive_recursion(doc: LarkDocument) -> list[Diagnostic]:
             rule_bodies.setdefault(str(stmt.definition.name), []).append(
                 (stmt.definition.expansions, params)
             )
+    return rule_bodies
 
+
+def _compute_productive_rules(
+    rule_bodies: dict[str, list[tuple[list[Expansion], set[str]]]],
+    initial_productive: set[str],
+) -> set[str]:
     local_rule_names = set(rule_bodies.keys())
-    productive: set[str] = set(declared_or_imported)
+    productive = set(initial_productive)
     changed = True
     while changed:
         changed = False
@@ -327,6 +346,20 @@ def _lint_unproductive_recursion(doc: LarkDocument) -> list[Diagnostic]:
             ):
                 productive.add(r_name)
                 changed = True
+    return productive
+
+
+def _lint_unproductive_recursion(doc: LarkDocument) -> list[Diagnostic]:
+    if doc._ast is None:
+        return []
+
+    rule_bodies = _collect_rule_bodies(doc)
+    declared_or_imported = {
+        name
+        for name, defs in doc._symbol_table.definitions.items()
+        if any(d.directives & (Directives.DECLARED | Directives.IMPORTED) for d in defs)
+    }
+    productive = _compute_productive_rules(rule_bodies, declared_or_imported)
 
     diagnostics: list[Diagnostic] = []
     for r_name in rule_bodies:
@@ -421,6 +454,52 @@ def _is_local_terminal(doc: LarkDocument, term_name: str) -> bool:
     return any(not (d.directives & Directives.IMPORTED) for d in defs)
 
 
+def _shadowing_diag(
+    doc: LarkDocument,
+    symbol: str,
+    message: str,
+) -> Diagnostic | None:
+    defs = doc._symbol_table.definitions.get(symbol) or []
+    if not defs:
+        return None
+    return _make_diag(
+        defs[0].selection_range.to_lsp_range(),
+        message,
+        "regex-shadowing",
+        DiagnosticSeverity.Warning,
+        data={"code": "regex-shadowing", "symbol": symbol},
+    )
+
+
+def _overlap_diag(
+    doc: LarkDocument,
+    t_a: Any,
+    t_b: Any,
+    overlap: Any,
+    priority: int,
+) -> Diagnostic | None:
+    try:
+        sample = "".join(next(overlap.strings()))
+    except Exception:
+        sample = ""
+    target = t_a if _is_local_terminal(doc, t_a.name) else t_b
+    other = t_b if target is t_a else t_a
+    defs = doc._symbol_table.definitions.get(target.name) or []
+    if not defs:
+        return None
+    sample_note = f" (e.g. {sample!r})" if sample else ""
+    return _make_diag(
+        defs[0].selection_range.to_lsp_range(),
+        (
+            f"Regex terminal '{target.name}' overlaps with '{other.name}' "
+            f"at priority {priority}{sample_note}."
+        ),
+        "regex-collision",
+        DiagnosticSeverity.Warning,
+        data={"code": "regex-collision", "symbol": target.name},
+    )
+
+
 def _pair_regex_diagnostic(
     doc: LarkDocument,
     t_a: Any,
@@ -428,93 +507,67 @@ def _pair_regex_diagnostic(
     fsm_a: Any,
     fsm_b: Any,
 ) -> Diagnostic | None:
-    prio_a = t_a.priority
-    prio_b = t_b.priority
-    type_a = t_a.pattern.type
-    type_b = t_b.pattern.type
-
+    prio_a, prio_b = t_a.priority, t_b.priority
     # Ignore idiomatic Lark `str` vs `re` at equal priority.
-    if prio_a == prio_b and type_a != type_b:
+    if prio_a == prio_b and t_a.pattern.type != t_b.pattern.type:
         return None
 
     if prio_a != prio_b:
         high, low = (t_a, t_b) if prio_a > prio_b else (t_b, t_a)
         high_fsm, low_fsm = (fsm_a, fsm_b) if prio_a > prio_b else (fsm_b, fsm_a)
-        if high.pattern.type != "re":
+        if high.pattern.type != "re" or not low_fsm.difference(high_fsm).empty():
             return None
-        if low_fsm.difference(high_fsm).empty():
-            defs = doc._symbol_table.definitions.get(low.name) or []
-            if not defs:
-                return None
-            return _make_diag(
-                defs[0].selection_range.to_lsp_range(),
-                (
-                    f"Terminal '{low.name}' (priority {low.priority}) is completely "
-                    f"shadowed by '{high.name}' (priority {high.priority})."
-                ),
-                "regex-shadowing",
-                DiagnosticSeverity.Warning,
-                data={"code": "regex-shadowing", "symbol": low.name},
-            )
-        return None
+        return _shadowing_diag(
+            doc,
+            low.name,
+            (
+                f"Terminal '{low.name}' (priority {low.priority}) is completely "
+                f"shadowed by '{high.name}' (priority {high.priority})."
+            ),
+        )
 
     # Equal priority and both are regexes.
     a_in_b = fsm_a.difference(fsm_b).empty()
     b_in_a = fsm_b.difference(fsm_a).empty()
-    if a_in_b and not b_in_a:
-        defs = doc._symbol_table.definitions.get(t_a.name) or []
-        if defs:
-            return _make_diag(
-                defs[0].selection_range.to_lsp_range(),
-                (
-                    f"Terminal '{t_a.name}' is a subset of '{t_b.name}' at equal "
-                    f"priority ({prio_a}); consider a string literal or higher priority."
-                ),
-                "regex-shadowing",
-                DiagnosticSeverity.Warning,
-                data={"code": "regex-shadowing", "symbol": t_a.name},
-            )
-        return None
-    if b_in_a and not a_in_b:
-        defs = doc._symbol_table.definitions.get(t_b.name) or []
-        if defs:
-            return _make_diag(
-                defs[0].selection_range.to_lsp_range(),
-                (
-                    f"Terminal '{t_b.name}' is a subset of '{t_a.name}' at equal "
-                    f"priority ({prio_b}); consider a string literal or higher priority."
-                ),
-                "regex-shadowing",
-                DiagnosticSeverity.Warning,
-                data={"code": "regex-shadowing", "symbol": t_b.name},
-            )
-        return None
+    if a_in_b != b_in_a:
+        sub, sup = (t_a, t_b) if a_in_b else (t_b, t_a)
+        return _shadowing_diag(
+            doc,
+            sub.name,
+            (
+                f"Terminal '{sub.name}' is a subset of '{sup.name}' at equal "
+                f"priority ({sub.priority}); consider a string literal or higher priority."
+            ),
+        )
 
     overlap = fsm_a & fsm_b
     if not overlap.empty():
-        sample = ""
-        try:
-            gen = overlap.strings()
-            sample = "".join(next(gen))
-        except Exception:
-            sample = ""
-        target = t_a if _is_local_terminal(doc, t_a.name) else t_b
-        other = t_b if target is t_a else t_a
-        defs = doc._symbol_table.definitions.get(target.name) or []
-        if not defs:
-            return None
-        sample_note = f" (e.g. {sample!r})" if sample else ""
-        return _make_diag(
-            defs[0].selection_range.to_lsp_range(),
-            (
-                f"Regex terminal '{target.name}' overlaps with '{other.name}' "
-                f"at priority {prio_a}{sample_note}."
-            ),
-            "regex-collision",
-            DiagnosticSeverity.Warning,
-            data={"code": "regex-collision", "symbol": target.name},
-        )
+        return _overlap_diag(doc, t_a, t_b, overlap, prio_a)
     return None
+
+
+def _iter_regex_pairs(
+    doc: LarkDocument,
+    terms: list[Any],
+    fsms: dict[str, Any],
+    ignored_names: set[str],
+) -> list[tuple[Any, Any, Any, Any]]:
+    pairs: list[tuple[Any, Any, Any, Any]] = []
+    for i, t_a in enumerate(terms):
+        fsm_a = fsms.get(t_a.name)
+        if fsm_a is None:
+            continue
+        a_local = _is_local_terminal(doc, t_a.name)
+        a_ignored = t_a.name in ignored_names
+        for t_b in terms[i + 1 :]:
+            if not (a_local or _is_local_terminal(doc, t_b.name)):
+                continue
+            if a_ignored != (t_b.name in ignored_names):
+                continue
+            fsm_b = fsms.get(t_b.name)
+            if fsm_b is not None:
+                pairs.append((t_a, t_b, fsm_a, fsm_b))
+    return pairs
 
 
 def run_regex_linter(doc: LarkDocument, lark_inst: Lark | None) -> list[Diagnostic]:
@@ -530,40 +583,23 @@ def run_regex_linter(doc: LarkDocument, lark_inst: Lark | None) -> list[Diagnost
         and t.pattern is not None
         and t.pattern.type in {"re", "str"}
     ]
-    fsms: dict[str, Any] = {}
-    for term in terms:
-        if _is_local_terminal(doc, term.name) or term.pattern.type == "re":
-            compiled = _compile_terminal_fsm(term.pattern)
-            if compiled is not None:
-                fsms[term.name] = compiled
+    fsms = {
+        term.name: compiled
+        for term in terms
+        if (_is_local_terminal(doc, term.name) or term.pattern.type == "re")
+        and (compiled := _compile_terminal_fsm(term.pattern)) is not None
+    }
 
     diagnostics: list[Diagnostic] = []
     start_time = time.monotonic()
-    for i, t_a in enumerate(terms):
+    for t_a, t_b, fsm_a, fsm_b in _iter_regex_pairs(doc, terms, fsms, ignored_names):
         if len(diagnostics) >= _MAX_REGEX_PAIRS:
             break
         if time.monotonic() - start_time > _MAX_REGEX_SECONDS:
             break
-        fsm_a = fsms.get(t_a.name)
-        if fsm_a is None:
-            continue
-        for t_b in terms[i + 1 :]:
-            if len(diagnostics) >= _MAX_REGEX_PAIRS:
-                break
-            if time.monotonic() - start_time > _MAX_REGEX_SECONDS:
-                break
-            if not (
-                _is_local_terminal(doc, t_a.name) or _is_local_terminal(doc, t_b.name)
-            ):
-                continue
-            if (t_a.name in ignored_names) != (t_b.name in ignored_names):
-                continue
-            fsm_b = fsms.get(t_b.name)
-            if fsm_b is None:
-                continue
-            diag = _pair_regex_diagnostic(doc, t_a, t_b, fsm_a, fsm_b)
-            if diag is not None:
-                diagnostics.append(diag)
+        diag = _pair_regex_diagnostic(doc, t_a, t_b, fsm_a, fsm_b)
+        if diag is not None:
+            diagnostics.append(diag)
 
     return diagnostics
 

@@ -246,16 +246,7 @@ class LarkLanguageServer(LanguageServer):
         except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
             logger.debug("Skipping workspace/codeLens/refresh", exc_info=True)
 
-    def _apply_settings(self, settings: Any) -> bool:
-        """Apply Lark workspace settings and return True if re-analysis is needed."""
-        needs_reanalysis = False
-        import_paths = _extract_lark_setting(settings, "lark.grammar.importPaths", None)
-        if isinstance(import_paths, list):
-            normalized = [str(p) for p in import_paths if isinstance(p, str)]
-            if normalized != self.workspace_index.import_paths:
-                self.workspace_index.import_paths = normalized
-                needs_reanalysis = True
-
+    def _apply_codelens_settings(self, settings: Any) -> None:
         codelens_enabled = _extract_lark_setting(
             settings, "lark.codeLens.references.enabled", None
         )
@@ -267,6 +258,33 @@ class LarkLanguageServer(LanguageServer):
         )
         if isinstance(imp_lens, bool):
             self.workspace_index.code_lens_improvements_enabled = imp_lens
+
+    def _apply_debounce_settings(self, settings: Any) -> None:
+        diag_ms = _extract_lark_setting(
+            settings, "lark.analysis.diagnosticsDebounce", None
+        )
+        if isinstance(diag_ms, int) and not isinstance(diag_ms, bool) and diag_ms >= 0:
+            self.workspace_index.diagnostics_debounce_ms = diag_ms
+
+        model_ms = _extract_lark_setting(settings, "lark.analysis.modelDebounce", None)
+        if (
+            isinstance(model_ms, int)
+            and not isinstance(model_ms, bool)
+            and model_ms >= 0
+        ):
+            self.workspace_index.model_debounce_ms = model_ms
+
+    def _apply_settings(self, settings: Any) -> bool:
+        """Apply Lark workspace settings and return True if re-analysis is needed."""
+        needs_reanalysis = False
+        import_paths = _extract_lark_setting(settings, "lark.grammar.importPaths", None)
+        if isinstance(import_paths, list):
+            normalized = [str(p) for p in import_paths if isinstance(p, str)]
+            if normalized != self.workspace_index.import_paths:
+                self.workspace_index.import_paths = normalized
+                needs_reanalysis = True
+
+        self._apply_codelens_settings(settings)
 
         parser_mode = _extract_lark_setting(settings, "lark.analysis.parser", None)
         if parser_mode in {"earley", "lalr", "both"}:
@@ -281,19 +299,7 @@ class LarkLanguageServer(LanguageServer):
                 self.workspace_index.analysis_start_rules = norm_starts
                 needs_reanalysis = True
 
-        diag_ms = _extract_lark_setting(
-            settings, "lark.analysis.diagnosticsDebounce", None
-        )
-        if isinstance(diag_ms, int) and not isinstance(diag_ms, bool) and diag_ms >= 0:
-            self.workspace_index.diagnostics_debounce_ms = diag_ms
-
-        model_ms = _extract_lark_setting(settings, "lark.analysis.modelDebounce", None)
-        if (
-            isinstance(model_ms, int)
-            and not isinstance(model_ms, bool)
-            and model_ms >= 0
-        ):
-            self.workspace_index.model_debounce_ms = model_ms
+        self._apply_debounce_settings(settings)
 
         dismissed = _extract_lark_setting(settings, "lark.improvements.dismissed", None)
         if isinstance(dismissed, dict):
