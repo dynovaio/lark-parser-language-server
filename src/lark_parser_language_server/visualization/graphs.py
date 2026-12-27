@@ -18,7 +18,6 @@ from lark_parser_language_server.analysis.lalr_analyzer import (
     _unmangle_rule_name,
 )
 from lark_parser_language_server.symbol_table.flags import Directives, Kind
-from lark_parser_language_server.symbol_table.symbol import Range as SymbolRange
 from lark_parser_language_server.syntax_tree.nodes import (
     Expansion,
     Expr,
@@ -31,6 +30,10 @@ from lark_parser_language_server.syntax_tree.nodes import (
     TemplateUsage,
     Term,
 )
+from lark_parser_language_server.visualization.common import (
+    is_stdlib_document,
+    serialize_symbol_range,
+)
 
 if TYPE_CHECKING:
     from lark_parser_language_server.document import LarkDocument
@@ -40,11 +43,23 @@ _MIN_MAX_STATES = 10
 _MAX_MAX_STATES = 2000
 
 
-def _serialize_range(rng: SymbolRange) -> dict[str, dict[str, int]]:
-    return {
-        "start": {"line": rng.start.line, "character": rng.start.column},
-        "end": {"line": rng.end.line, "character": rng.end.column},
-    }
+def _collect_template_usage_edges(
+    usage: TemplateUsage,
+    source_id: str,
+    params: set[str],
+    edges: set[tuple[str, str, str]],
+    edge_kind: str,
+) -> None:
+    tpl_name = str(usage.rule)
+    if tpl_name not in params:
+        edges.add((source_id, tpl_name, edge_kind))
+    for arg in usage.arguments:
+        if (
+            isinstance(arg, Token)
+            and arg.type in {"RULE", "TERMINAL"}
+            and str(arg) not in params
+        ):
+            edges.add((source_id, str(arg), "template_arg"))
 
 
 def _collect_edges_from_expr(
@@ -63,16 +78,7 @@ def _collect_edges_from_expr(
             atom.expansions, source_id, params, edges, edge_kind
         )
     elif isinstance(atom, TemplateUsage):
-        tpl_name = str(atom.rule)
-        if tpl_name not in params:
-            edges.add((source_id, tpl_name, edge_kind))
-        for arg in atom.arguments:
-            if (
-                isinstance(arg, Token)
-                and arg.type in {"RULE", "TERMINAL"}
-                and str(arg) not in params
-            ):
-                edges.add((source_id, str(arg), "template_arg"))
+        _collect_template_usage_edges(atom, source_id, params, edges, edge_kind)
     elif isinstance(atom, list):
         _collect_edges_from_expansions(atom, source_id, params, edges, edge_kind)
 
@@ -143,16 +149,21 @@ def _tarjan_sccs(
     return state.sccs, scc_map
 
 
-def _is_stdlib_doc(doc: LarkDocument) -> bool:
-    if doc._source_path is None:
-        return False
-    from lark_parser_language_server.workspace import STDLIB_GRAMMARS_DIR
-
-    try:
-        doc._source_path.resolve().relative_to(STDLIB_GRAMMARS_DIR)
-        return True
-    except ValueError:
-        return False
+def _build_unresolved_node(symbol_name: str) -> dict[str, Any]:
+    return {
+        "id": symbol_name,
+        "label": symbol_name,
+        "kind": "unresolved",
+        "uri": None,
+        "range": None,
+        "selectionRange": None,
+        "modulePath": None,
+        "isStdlib": False,
+        "isStart": False,
+        "isReachable": True,
+        "inCycle": False,
+        "sccId": None,
+    }
 
 
 def _make_symbol_node(
@@ -173,8 +184,8 @@ def _make_symbol_node(
         return None
 
     target_uri = doc.uri
-    target_range = _serialize_range(primary.range)
-    sel_range = _serialize_range(primary.selection_range)
+    target_range = serialize_symbol_range(primary.range)
+    sel_range = serialize_symbol_range(primary.selection_range)
     module_path: str | None = None
     is_stdlib = False
 
@@ -185,9 +196,9 @@ def _make_symbol_node(
         if origin is not None:
             origin_doc, origin_def = origin
             target_uri = origin_doc.uri
-            target_range = _serialize_range(origin_def.range)
-            sel_range = _serialize_range(origin_def.selection_range)
-            is_stdlib = _is_stdlib_doc(origin_doc)
+            target_range = serialize_symbol_range(origin_def.range)
+            sel_range = serialize_symbol_range(origin_def.selection_range)
+            is_stdlib = is_stdlib_document(origin_doc)
         kind = "imported_terminal" if is_terminal else "imported_rule"
     else:
         kind = "terminal" if is_terminal else "rule"
@@ -307,20 +318,7 @@ def build_dependency_graph(
         if tgt not in nodes_by_id:
             if not include_terminals and tgt.isupper():
                 continue
-            nodes_by_id[tgt] = {
-                "id": tgt,
-                "label": tgt,
-                "kind": "unresolved",
-                "uri": None,
-                "range": None,
-                "selectionRange": None,
-                "modulePath": None,
-                "isStdlib": False,
-                "isStart": False,
-                "isReachable": True,
-                "inCycle": False,
-                "sccId": None,
-            }
+            nodes_by_id[tgt] = _build_unresolved_node(tgt)
         filtered_edges.append({"source": src, "target": tgt, "kind": kind})
         adjacency.setdefault(src, []).append(tgt)
 
@@ -451,6 +449,34 @@ def _inspect_itemset_conflicts(
     return conflicts, reductions
 
 
+def _build_bfs_priority_order(
+    seeds: list[int],
+    adj: dict[int, list[int]],
+    selected: set[int],
+    max_states: int,
+) -> list[int]:
+    priority: list[int] = []
+    seen: set[int] = set()
+    queue: deque[int] = deque()
+
+    def _enqueue(sid: int) -> None:
+        if sid not in seen and len(priority) < max_states:
+            seen.add(sid)
+            priority.append(sid)
+            queue.append(sid)
+
+    for sid in seeds:
+        _enqueue(sid)
+    while queue and len(priority) < max_states:
+        for nxt in adj.get(queue.popleft(), ()):
+            _enqueue(nxt)
+    for sid in sorted(selected):
+        if len(priority) >= max_states:
+            break
+        _enqueue(sid)
+    return priority
+
+
 def _truncate_states_bfs(
     selected: set[int],
     states_by_id: dict[int, dict[str, Any]],
@@ -465,28 +491,7 @@ def _truncate_states_bfs(
     for tr in transitions:
         if tr["from"] in selected and tr["to"] in selected:
             adj.setdefault(tr["from"], []).append(tr["to"])
-
-    priority: list[int] = []
-    seen: set[int] = set()
-    queue: deque[int] = deque()
-    for sid in seeds:
-        if sid not in seen:
-            seen.add(sid)
-            priority.append(sid)
-            queue.append(sid)
-    while queue and len(priority) < max_states:
-        curr = queue.popleft()
-        for nxt in adj.get(curr, ()):
-            if nxt not in seen and len(priority) < max_states:
-                seen.add(nxt)
-                priority.append(nxt)
-                queue.append(nxt)
-    for sid in sorted(selected):
-        if len(priority) >= max_states:
-            break
-        if sid not in seen:
-            priority.append(sid)
-    return set(priority[:max_states])
+    return set(_build_bfs_priority_order(seeds, adj, selected, max_states))
 
 
 def _select_state_subset(

@@ -2,22 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pygls.uris import from_fs_path
-
 from lark_parser_language_server.visualization.graphs import (
     build_dependency_graph,
     build_lalr_state_graph,
 )
-from lark_parser_language_server.workspace import WorkspaceIndex
-
-
-def _open(tmp_path: Path, name: str, source: str) -> tuple[WorkspaceIndex, str]:
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    path = tmp_path / name
-    path.write_text(source, encoding="utf-8")
-    uri = from_fs_path(str(path))
-    ws.open_document(uri, source)
-    return ws, uri
+from tests.fixtures import open_workspace_doc, open_workspace_docs
 
 
 def test_dependency_graph_cycles_imports_and_reachability(tmp_path: Path) -> None:
@@ -32,14 +21,10 @@ def test_dependency_graph_cycles_imports_and_reachability(tmp_path: Path) -> Non
         'orphan: "z"\n'
         "%ignore WS\n"
     )
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    base_path = tmp_path / "base.lark"
-    main_path = tmp_path / "main.lark"
-    base_path.write_text(base_src, encoding="utf-8")
-    main_path.write_text(main_src, encoding="utf-8")
-    ws.open_document(from_fs_path(str(base_path)), base_src)
-    main_uri = from_fs_path(str(main_path))
-    ws.open_document(main_uri, main_src)
+    ws, uris = open_workspace_docs(
+        tmp_path, {"base.lark": base_src, "main.lark": main_src}
+    )
+    main_uri = uris["main.lark"]
 
     graph = build_dependency_graph(ws, ws.open_documents[main_uri])
     nodes = {n["id"]: n for n in graph["nodes"]}
@@ -67,7 +52,7 @@ def test_lalr_state_graph_determinism_conflicts_filter_and_truncation(
     tmp_path: Path,
 ) -> None:
     sr_src = 'start: expr\nexpr: expr "+" expr | "a"\n'
-    ws, uri = _open(tmp_path, "sr.lark", sr_src)
+    ws, uri = open_workspace_doc(tmp_path, "sr.lark", sr_src)
     first = build_lalr_state_graph(ws, ws.open_documents[uri])
     second = build_lalr_state_graph(ws, ws.open_documents[uri])
 
@@ -90,7 +75,7 @@ def test_lalr_state_graph_determinism_conflicts_filter_and_truncation(
 
     # Reduce/Reduce conflict detection.
     rr_src = 'start: a | b\na: "x"\nb: "x"\n'
-    ws_rr, uri_rr = _open(tmp_path, "rr.lark", rr_src)
+    ws_rr, uri_rr = open_workspace_doc(tmp_path, "rr.lark", rr_src)
     rr_graph = build_lalr_state_graph(ws_rr, ws_rr.open_documents[uri_rr])
     assert rr_graph["ok"] is True
     assert any(c["kind"] == "reduce_reduce" for c in rr_graph["conflicts"])
@@ -102,7 +87,7 @@ def test_lalr_state_graph_determinism_conflicts_filter_and_truncation(
         's5: "e" s6\ns6: "f" s7\ns7: "g" s8\ns8: "h" s9\n'
         's9: "i" s10\ns10: "j" s11\ns11: "k"\n'
     )
-    ws_big, uri_big = _open(tmp_path, "big.lark", big_src)
+    ws_big, uri_big = open_workspace_doc(tmp_path, "big.lark", big_src)
     truncated = build_lalr_state_graph(
         ws_big, ws_big.open_documents[uri_big], max_states=10
     )
@@ -113,7 +98,7 @@ def test_lalr_state_graph_determinism_conflicts_filter_and_truncation(
 
 
 def test_lalr_state_graph_broken_grammar(tmp_path: Path) -> None:
-    ws, uri = _open(tmp_path, "broken.lark", "start: UNDEFINED_SYM\n")
+    ws, uri = open_workspace_doc(tmp_path, "broken.lark", "start: UNDEFINED_SYM\n")
     graph = build_lalr_state_graph(ws, ws.open_documents[uri])
     assert graph["ok"] is False
     assert graph["error"] is not None
