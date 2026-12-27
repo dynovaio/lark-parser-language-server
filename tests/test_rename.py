@@ -212,3 +212,37 @@ class TestRename:
             _apply_edits(mid_src, ws_edit.changes[mid_file.as_uri()])
             == "%import .base.arith_expr -> base_expr\nstart: base_expr\n"
         )
+
+    def test_rename_empty_name_and_missing_symbol_guards(self, tmp_path):
+        src = 'start: expr\nexpr: "a"\n'
+        g_file = tmp_path / "edge.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        assert prepare_rename(idx, doc, 1, 8) is None
+        assert rename_symbol(idx, doc, 1, 8, "x").changes == {}
+        with pytest.raises(JsonRpcInvalidParams, match="empty"):
+            rename_symbol(idx, doc, 1, 1, "   ")
+
+        # Parameter shadowing & duplicate param collision
+        tpl_src = 'pair{a, b}: a b\nglobal_r: "g"\nstart: pair{global_r, global_r}\n'
+        tpl_file = tmp_path / "tpl_e.lark"
+        tpl_file.write_text(tpl_src, encoding="utf-8")
+        tpl_doc = idx.open_document(tpl_file.as_uri(), tpl_src)
+        with pytest.raises(JsonRpcInvalidParams, match="already exists"):
+            rename_symbol(idx, tpl_doc, 0, 5, "b")
+        with pytest.raises(JsonRpcInvalidParams, match="shadow"):
+            rename_symbol(idx, tpl_doc, 0, 5, "global_r")
+
+        # Multi-file collision check against non-aliased importer
+        base_f = tmp_path / "b2.lark"
+        imp_f = tmp_path / "i2.lark"
+        base_f.write_text('foo: "f"\n', encoding="utf-8")
+        imp_f.write_text(
+            '%import .b2.foo\ntaken: "t"\nstart: foo taken\n', encoding="utf-8"
+        )
+        base_doc = idx.open_document(base_f.as_uri(), base_f.read_text())
+        idx.open_document(imp_f.as_uri(), imp_f.read_text())
+        with pytest.raises(JsonRpcInvalidParams, match="collides"):
+            rename_symbol(idx, base_doc, 0, 1, "taken")

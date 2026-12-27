@@ -128,3 +128,104 @@ class TestQuickFixes:
         rm_q = next(a for a in q_actions if "Remove redundant '?'" in a.title)
         assert rm_q.edit is not None and rm_q.edit.changes is not None
         assert "\nred: A A\n" in _apply(src, rm_q.edit.changes[doc.uri])
+
+    def test_hash_comment_suppress_and_inline_at_occurrence_action(self, tmp_path):
+        (tmp_path / ".lark-formatter.toml").write_text(
+            'comment_style = "#"\n', encoding="utf-8"
+        )
+        src = 'start: helper helper\nhelper: "x"\norphan: "y"\n'
+        g_file = tmp_path / "qf.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        # Inline at single occurrence offered when cursor is on a Reference
+        ref_actions = compute_code_actions(
+            idx,
+            doc,
+            Range(Position(0, 8), Position(0, 12)),
+            CodeActionContext(diagnostics=[], only=[CodeActionKind.RefactorInline]),
+        )
+        inline_one = next(
+            a for a in ref_actions if a.title == "Inline 'helper' at this occurrence"
+        )
+        assert inline_one.edit is not None and inline_one.edit.changes is not None
+        assert 'start: "x" helper\n' in _apply(src, inline_one.edit.changes[doc.uri])
+
+        # Unreachable symbol quick fix + hash suppression comment
+        orphan_actions = compute_code_actions(
+            idx,
+            doc,
+            Range(Position(2, 0), Position(2, 6)),
+            CodeActionContext(diagnostics=doc.get_diagnostics()),
+        )
+        rm_orphan = next(
+            a for a in orphan_actions if a.title == "Remove unreachable symbol 'orphan'"
+        )
+        assert rm_orphan.edit is not None and rm_orphan.edit.changes is not None
+        assert "orphan" not in _apply(src, rm_orphan.edit.changes[doc.uri])
+
+        sup = next(
+            a for a in orphan_actions if "Suppress 'unreachable-symbol'" in a.title
+        )
+        assert sup.edit is not None and sup.edit.changes is not None
+        assert "# lark-lint: disable-next-line unreachable-symbol" in _apply(
+            src, sup.edit.changes[doc.uri]
+        )
+
+    def test_auto_import_merges_into_existing_import_and_removes_single_param(
+        self, tmp_path
+    ):
+        src = "%import common (WS)\npair{only}: NUMBER\nstart: pair{WS}\n%ignore WS\n"
+        g_file = tmp_path / "merge.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        imp_actions = compute_code_actions(
+            idx,
+            doc,
+            Range(Position(1, 12), Position(1, 18)),
+            CodeActionContext(diagnostics=doc.get_diagnostics()),
+        )
+        imp = next(a for a in imp_actions if a.title == "Import 'NUMBER' from 'common'")
+        assert imp.edit is not None and imp.edit.changes is not None
+        assert "%import common (NUMBER, WS)" in _apply(src, imp.edit.changes[doc.uri])
+
+        p_actions = compute_code_actions(
+            idx,
+            doc,
+            Range(Position(1, 5), Position(1, 9)),
+            CodeActionContext(diagnostics=doc.get_diagnostics()),
+        )
+        rm_p = next(a for a in p_actions if "Remove unused parameter 'only'" in a.title)
+        assert rm_p.edit is not None and rm_p.edit.changes is not None
+        assert "\npair: NUMBER\n" in _apply(src, rm_p.edit.changes[doc.uri])
+
+    def test_remove_standalone_unused_import_and_collapse_action(self, tmp_path):
+        src = (
+            "%import common.WS\n"
+            "%import common.NUMBER\n"
+            "%import common.CNAME\n"
+            "start: NUMBER CNAME\n"
+        )
+        g_file = tmp_path / "col.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        actions = compute_code_actions(
+            idx,
+            doc,
+            Range(Position(0, 15), Position(0, 17)),
+            CodeActionContext(diagnostics=doc.get_diagnostics()),
+        )
+        rm = next(a for a in actions if a.title == "Remove unused import 'WS'")
+        assert rm.edit is not None and rm.edit.changes is not None
+        assert "WS" not in _apply(src, rm.edit.changes[doc.uri])
+
+        collapse = next(a for a in actions if "Collapse 3 imports" in a.title)
+        assert collapse.edit is not None and collapse.edit.changes is not None
+        assert "%import common (CNAME, NUMBER, WS)" in _apply(
+            src, collapse.edit.changes[doc.uri]
+        )

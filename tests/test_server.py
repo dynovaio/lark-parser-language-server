@@ -898,6 +898,50 @@ class TestLarkLanguageServer:
         )
         assert any("Import 'NUMBER'" in a.title for a in actions)
 
+    def test_refactoring_edits_and_parse_lsp_range_edge_cases(self, tmp_path):
+        """Test refactoring_edits_handler validation errors and object payload parsing."""
+        from types import SimpleNamespace
+
+        from pygls.exceptions import JsonRpcInvalidParams
+
+        from lark_parser_language_server.server import _parse_lsp_range
+
+        assert _parse_lsp_range(None) == Range(Position(0, 0), Position(0, 0))
+        obj_rng = _parse_lsp_range(
+            SimpleNamespace(
+                start=SimpleNamespace(line=2, character=1),
+                end=SimpleNamespace(line=2, character=6),
+            )
+        )
+        assert obj_rng == Range(Position(2, 1), Position(2, 6))
+
+        server = LarkLanguageServer()
+        handler = server.refactoring_edits_handler()
+
+        with pytest.raises(JsonRpcInvalidParams, match="not open"):
+            handler({"textDocument": {"uri": "file:///missing.lark"}})
+
+        g_file = tmp_path / "ref_srv.lark"
+        src = 'start: "a" "b" | "a" "c"\n'
+        g_file.write_text(src, encoding="utf-8")
+        server.workspace_index.open_document(g_file.as_uri(), src)
+
+        with pytest.raises(JsonRpcInvalidParams, match="Missing 'action'"):
+            handler({"textDocument": {"uri": g_file.as_uri()}})
+
+        res = handler(
+            SimpleNamespace(
+                textDocument=SimpleNamespace(uri=g_file.as_uri()),
+                action="left_factor",
+                range=SimpleNamespace(
+                    start=SimpleNamespace(line=0, character=0),
+                    end=SimpleNamespace(line=0, character=5),
+                ),
+                options=None,
+            )
+        )
+        assert res.changes is not None
+
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""
         # Mock the base class publish_diagnostics method

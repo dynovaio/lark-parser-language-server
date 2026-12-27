@@ -30,7 +30,10 @@ def _apply(source: str, edits: list[TextEdit]) -> str:
         s_ln, s_ch = edit.range.start.line, edit.range.start.character
         e_ln, e_ch = edit.range.end.line, edit.range.end.character
         if s_ln == e_ln:
-            lines[s_ln] = lines[s_ln][:s_ch] + edit.new_text + lines[s_ln][e_ch:]
+            if s_ln == len(lines):
+                lines.append(edit.new_text)
+            else:
+                lines[s_ln] = lines[s_ln][:s_ch] + edit.new_text + lines[s_ln][e_ch:]
         else:
             lines[s_ln : e_ln + 1] = [
                 lines[s_ln][:s_ch] + edit.new_text + lines[e_ln][e_ch:]
@@ -188,3 +191,215 @@ class TestRefactorings:
             execute_refactoring(
                 idx, doc, "unknown_action", Range(Position(0, 0), Position(0, 0))
             )
+
+    def test_inline_symbol_strips_trailing_comments(self, tmp_path):
+        src = 'start: helper "b"\nhelper: "a" // trailing comment\n'
+        g_file = tmp_path / "cmt.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        edit = inline_symbol(idx, doc, "helper", remove_definition=True)
+        assert edit.changes is not None
+        updated = _apply(src, edit.changes[doc.uri])
+        assert 'start: "a" "b"' in updated
+        assert "// trailing comment" not in updated
+        Lark(updated, parser="earley", start="start").parse("ab")
+
+    def test_extract_terminal_replace_all_uses_lexer_tokens(self, tmp_path):
+        src = '// "foo" in comment must stay untouched\nstart: "foo" "foobar" "foo"\n'
+        g_file = tmp_path / "lex.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        edit = extract_selection(
+            idx,
+            doc,
+            Range(Position(1, 7), Position(1, 12)),
+            kind=Kind.TERMINAL,
+            new_name="FOO",
+            replace_all=True,
+        )
+        assert edit.changes is not None
+        updated = _apply(src, edit.changes[doc.uri])
+        assert '// "foo" in comment must stay untouched\n' in updated
+        assert 'start: FOO "foobar" FOO\n' in updated
+        Lark(updated, parser="earley", start="start").parse("foofoobarfoo")
+
+    def test_execute_refactoring_dict_occurrence_range_and_inferred_extract_symbols(
+        self, tmp_path
+    ):
+        src = 'start: helper helper\nhelper: "x"\n'
+        g_file = tmp_path / "exec.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        # inline_symbol with dict occurrenceRange
+        edit_one = execute_refactoring(
+            idx,
+            doc,
+            "inline_symbol",
+            Range(Position(0, 7), Position(0, 13)),
+            options={
+                "symbol": "helper",
+                "occurrenceRange": {
+                    "start": {"line": 0, "character": 7},
+                    "end": {"line": 0, "character": 13},
+                },
+                "removeDefinition": False,
+            },
+        )
+        assert edit_one.changes is not None
+        updated = _apply(src, edit_one.changes[doc.uri])
+        assert 'start: "x" helper\n' in updated
+
+        # extract_to_file infers symbolNames from range when omitted
+        shared = tmp_path / "shared.lark"
+        ext_edit = execute_refactoring(
+            idx,
+            doc,
+            "extract_to_file",
+            Range(Position(1, 0), Position(1, 11)),
+            options={"targetUri": shared.as_uri()},
+        )
+        assert ext_edit.document_changes is not None
+        target_edit = ext_edit.document_changes[1]
+        assert isinstance(target_edit, TextDocumentEdit)
+        assert "helper" in target_edit.edits[0].new_text
+
+    def test_execute_refactoring_dispatch_branches_and_validation_errors(
+        self, tmp_path
+    ):
+        src = (
+            "%import common.WS\n"
+            "%import common.NUMBER\n"
+            'start: NUMBER "a" "b" | NUMBER "a" "c"\n'
+            'rec: rec "x" | "y"\n'
+            'aliased: "a" -> al\n'
+            "param{p}: p\n"
+            "%ignore WS\n"
+        )
+        g_file = tmp_path / "branches.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+
+        # Dispatch extract_rule, extract_terminal, left_factor, collapse_imports
+        assert execute_refactoring(
+            idx,
+            doc,
+            "extract_rule",
+            Range(Position(2, 14), Position(2, 21)),
+            options={"newName": "ab_pair"},
+        ).changes
+        assert execute_refactoring(
+            idx,
+            doc,
+            "extract_terminal",
+            Range(Position(2, 14), Position(2, 17)),
+            options={"newName": "KW_A", "replaceAll": False},
+        ).changes
+        assert execute_refactoring(
+            idx,
+            doc,
+            "left_factor",
+            Range(Position(2, 0), Position(2, 5)),
+        ).changes
+        assert execute_refactoring(
+            idx,
+            doc,
+            "collapse_imports",
+            Range(Position(0, 0), Position(0, 5)),
+            options={"modulePath": "common"},
+        ).changes
+
+        # Validation error guards
+        with pytest.raises(JsonRpcInvalidParams, match="empty"):
+            extract_selection(
+                idx, doc, Range(Position(0, 0), Position(0, 0)), kind=Kind.RULE
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="lowercase"):
+            extract_selection(
+                idx,
+                doc,
+                Range(Position(2, 0), Position(2, 5)),
+                kind=Kind.RULE,
+                new_name="UPPER",
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="already defined"):
+            extract_selection(
+                idx,
+                doc,
+                Range(Position(2, 14), Position(2, 17)),
+                kind=Kind.RULE,
+                new_name="rec",
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="inline"):
+            inline_symbol(idx, doc, "rec")
+        with pytest.raises(JsonRpcInvalidParams, match="inline"):
+            inline_symbol(idx, doc, "aliased")
+        with pytest.raises(JsonRpcInvalidParams, match="inline"):
+            inline_symbol(idx, doc, "param")
+        with pytest.raises(JsonRpcInvalidParams, match="modulePath"):
+            execute_refactoring(
+                idx, doc, "collapse_imports", Range(Position(0, 0), Position(0, 0))
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="targetUri"):
+            execute_refactoring(
+                idx, doc, "extract_to_file", Range(Position(0, 0), Position(0, 0))
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="No symbol"):
+            execute_refactoring(
+                idx, doc, "inline_symbol", Range(Position(0, 0), Position(0, 0))
+            )
+        with pytest.raises(JsonRpcInvalidParams, match="not on an %import"):
+            inline_import_directive(idx, doc, Range(Position(2, 0), Position(2, 5)))
+        with pytest.raises(JsonRpcInvalidParams, match="No symbols"):
+            extract_to_imported_file(idx, doc, (tmp_path / "x.lark").as_uri(), [])
+        with pytest.raises(JsonRpcInvalidParams, match=r"item \(sep item\)"):
+            convert_to_template(idx, doc, Range(Position(2, 0), Position(2, 5)))
+
+    def test_strip_comments_regex_escapes_and_unique_names(self, tmp_path):
+        from types import SimpleNamespace
+
+        from lark_parser_language_server.refactoring.actions import (
+            _coerce_lsp_range,
+            _strip_comments_from_text,
+            _unique_name,
+        )
+
+        # Handles escaped quotes, regexes containing //, and # comments
+        assert (
+            _strip_comments_from_text(r'"a\"b" /x\/y/ # hash comment' + "\n// c\nend")
+            == r'"a\"b" /x\/y/ ' + "\n\nend"
+        )
+
+        # _coerce_lsp_range handles None, Range, dict, and attribute objects
+        assert _coerce_lsp_range(None) is None
+        r = Range(Position(1, 2), Position(1, 5))
+        assert _coerce_lsp_range(r) is r
+        assert (
+            _coerce_lsp_range(
+                SimpleNamespace(
+                    start=SimpleNamespace(line=1, character=2),
+                    end=SimpleNamespace(line=1, character=5),
+                )
+            )
+            == r
+        )
+
+        # _unique_name appends numeric suffix on collisions
+        src = 'start: extracted_rule extracted_rule_1\nextracted_rule: "a"\nextracted_rule_1: "b"\n'
+        g_file = tmp_path / "uniq.lark"
+        g_file.write_text(src, encoding="utf-8")
+        idx = WorkspaceIndex(workspace_roots=[tmp_path])
+        doc = idx.open_document(g_file.as_uri(), src)
+        assert _unique_name(doc, "extracted_rule") == "extracted_rule_2"
+
+        # Inline refuses symbols referenced externally
+        ext_file = tmp_path / "consumer.lark"
+        ext_file.write_text("%import .uniq.extracted_rule\n", encoding="utf-8")
+        with pytest.raises(JsonRpcInvalidParams, match="other workspace files"):
+            inline_symbol(idx, doc, "extracted_rule", remove_definition=True)
