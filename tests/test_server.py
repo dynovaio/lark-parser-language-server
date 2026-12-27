@@ -56,8 +56,10 @@ from lsprotocol.types import (
 from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
+    DEPENDENCY_GRAPH_METHOD,
     DOCUMENT_IMPORTS_METHOD,
     DOCUMENT_IMPROVEMENTS_METHOD,
+    LALR_STATE_GRAPH_METHOD,
     RAILROAD_MODEL_METHOD,
     REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
@@ -118,8 +120,10 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_CODE_ACTION,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
+            DEPENDENCY_GRAPH_METHOD,
             DOCUMENT_IMPORTS_METHOD,
             DOCUMENT_IMPROVEMENTS_METHOD,
+            LALR_STATE_GRAPH_METHOD,
             RAILROAD_MODEL_METHOD,
             REFACTORING_EDITS_METHOD,
         }

@@ -77,6 +77,10 @@ from lark_parser_language_server.refactoring.quick_fixes import compute_code_act
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
 from lark_parser_language_server.scheduler import TwoPhaseAnalysisScheduler
 from lark_parser_language_server.semantic_tokens import SEMANTIC_TOKENS_LEGEND
+from lark_parser_language_server.visualization.graphs import (
+    build_dependency_graph,
+    build_lalr_state_graph,
+)
 from lark_parser_language_server.visualization.railroad import build_railroad_model
 from lark_parser_language_server.workspace import WorkspaceIndex, uri_to_path
 
@@ -84,6 +88,8 @@ DOCUMENT_IMPORTS_METHOD = "lark/documentImports"
 DOCUMENT_IMPROVEMENTS_METHOD = "lark/documentImprovements"
 REFACTORING_EDITS_METHOD = "lark/refactoringEdits"
 RAILROAD_MODEL_METHOD = "lark/railroadModel"
+DEPENDENCY_GRAPH_METHOD = "lark/dependencyGraph"
+LALR_STATE_GRAPH_METHOD = "lark/lalrStateGraph"
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +246,8 @@ class LarkLanguageServer(LanguageServer):
             DOCUMENT_IMPROVEMENTS_METHOD: self.document_improvements_handler(),
             REFACTORING_EDITS_METHOD: self.refactoring_edits_handler(),
             RAILROAD_MODEL_METHOD: self.railroad_model_handler(),
+            DEPENDENCY_GRAPH_METHOD: self.dependency_graph_handler(),
+            LALR_STATE_GRAPH_METHOD: self.lalr_state_graph_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -730,6 +738,56 @@ class LarkLanguageServer(LanguageServer):
             )
 
         return _railroad_model
+
+    def dependency_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _dependency_graph(params: Any) -> dict[str, Any]:
+            """Return symbol dependency graph with Tarjan SCCs for ``lark/dependencyGraph``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            include_terminals = bool(
+                _extract_param(params, "includeTerminals", "include_terminals", True)
+            )
+            include_imported = bool(
+                _extract_param(params, "includeImported", "include_imported", True)
+            )
+            return build_dependency_graph(
+                self.workspace_index,
+                self.documents[uri],
+                include_terminals=include_terminals,
+                include_imported=include_imported,
+            )
+
+        return _dependency_graph
+
+    def lalr_state_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _lalr_state_graph(params: Any) -> dict[str, Any]:
+            """Return deterministic LALR(1) state graph for ``lark/lalrStateGraph``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            rule_filter = _extract_param(params, "ruleFilter", "rule_filter", None)
+            max_states = _extract_param(params, "maxStates", "max_states", 250)
+            return build_lalr_state_graph(
+                self.workspace_index,
+                self.documents[uri],
+                rule_filter=(
+                    rule_filter
+                    if isinstance(rule_filter, str) and rule_filter
+                    else None
+                ),
+                max_states=(
+                    int(max_states)
+                    if isinstance(max_states, int) and not isinstance(max_states, bool)
+                    else 250
+                ),
+            )
+
+        return _lalr_state_graph
 
     def document_formatting_handler(
         self,
