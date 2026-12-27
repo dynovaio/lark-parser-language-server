@@ -688,15 +688,17 @@ class LarkLanguageServer(LanguageServer):
 
         return _code_action
 
+    def _require_open_document(self, params: Any) -> tuple[Any, LarkDocument]:
+        plain_params = _to_plain_data(params)
+        uri = self._extract_document_uri(plain_params)
+        if uri is None or uri not in self.documents:
+            raise JsonRpcInvalidParams(message="Document is not open or missing URI.")
+        return plain_params, self.documents[uri]
+
     def refactoring_edits_handler(self) -> Callable[[Any], WorkspaceEdit]:
         def _refactoring_edits(params: Any) -> WorkspaceEdit:
             """Compute validated WorkspaceEdit for ``lark/refactoringEdits``."""
-            plain_params = _to_plain_data(params)
-            uri = self._extract_document_uri(plain_params)
-            if uri is None or uri not in self.documents:
-                raise JsonRpcInvalidParams(
-                    message="Document is not open or missing URI."
-                )
+            plain_params, doc = self._require_open_document(params)
 
             if isinstance(plain_params, dict):
                 action = plain_params.get("action")
@@ -714,7 +716,7 @@ class LarkLanguageServer(LanguageServer):
             lsp_range = _parse_lsp_range(raw_range)
             return execute_refactoring(
                 self.workspace_index,
-                self.documents[uri],
+                doc,
                 action,
                 lsp_range,
                 options if isinstance(options, dict) else None,
@@ -735,12 +737,7 @@ class LarkLanguageServer(LanguageServer):
     def railroad_model_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _railroad_model(params: Any) -> dict[str, Any]:
             """Return normalized EBNF railroad diagrams for ``lark/railroadModel``."""
-            plain_params = _to_plain_data(params)
-            uri = self._extract_document_uri(plain_params)
-            if uri is None or uri not in self.documents:
-                raise JsonRpcInvalidParams(
-                    message="Document is not open or missing URI."
-                )
+            plain_params, doc = self._require_open_document(params)
             rule_name = _extract_param(plain_params, "ruleName", "rule_name", None)
             include_terminals = bool(
                 _extract_param(
@@ -759,7 +756,7 @@ class LarkLanguageServer(LanguageServer):
             )
             return build_railroad_model(
                 self.workspace_index,
-                self.documents[uri],
+                doc,
                 rule_name=rule_name
                 if isinstance(rule_name, str) and rule_name
                 else None,
@@ -773,12 +770,7 @@ class LarkLanguageServer(LanguageServer):
     def dependency_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _dependency_graph(params: Any) -> dict[str, Any]:
             """Return symbol dependency graph with Tarjan SCCs for ``lark/dependencyGraph``."""
-            plain_params = _to_plain_data(params)
-            uri = self._extract_document_uri(plain_params)
-            if uri is None or uri not in self.documents:
-                raise JsonRpcInvalidParams(
-                    message="Document is not open or missing URI."
-                )
+            plain_params, doc = self._require_open_document(params)
             include_terminals = bool(
                 _extract_param(
                     plain_params, "includeTerminals", "include_terminals", True
@@ -791,7 +783,7 @@ class LarkLanguageServer(LanguageServer):
             )
             return build_dependency_graph(
                 self.workspace_index,
-                self.documents[uri],
+                doc,
                 include_terminals=include_terminals,
                 include_imported=include_imported,
             )
@@ -801,19 +793,14 @@ class LarkLanguageServer(LanguageServer):
     def lalr_state_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _lalr_state_graph(params: Any) -> dict[str, Any]:
             """Return deterministic LALR(1) state graph for ``lark/lalrStateGraph``."""
-            plain_params = _to_plain_data(params)
-            uri = self._extract_document_uri(plain_params)
-            if uri is None or uri not in self.documents:
-                raise JsonRpcInvalidParams(
-                    message="Document is not open or missing URI."
-                )
+            plain_params, doc = self._require_open_document(params)
             rule_filter = _extract_param(
                 plain_params, "ruleFilter", "rule_filter", None
             )
             max_states = _extract_param(plain_params, "maxStates", "max_states", 250)
             return build_lalr_state_graph(
                 self.workspace_index,
-                self.documents[uri],
+                doc,
                 rule_filter=(
                     rule_filter
                     if isinstance(rule_filter, str) and rule_filter
@@ -831,12 +818,7 @@ class LarkLanguageServer(LanguageServer):
     def parse_preview_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _parse_preview(params: Any) -> dict[str, Any]:
             """Run cached in-memory parse preview for ``lark/parsePreview``."""
-            plain_params = _to_plain_data(params)
-            uri = self._extract_document_uri(plain_params)
-            if uri is None or uri not in self.documents:
-                raise JsonRpcInvalidParams(
-                    message="Document is not open or missing URI."
-                )
+            plain_params, doc = self._require_open_document(params)
             input_text = _extract_param(plain_params, "inputText", "input_text", None)
             if input_text is None:
                 input_text = _extract_param(plain_params, "input", "input", "")
@@ -862,7 +844,7 @@ class LarkLanguageServer(LanguageServer):
             )
             return self.playground_runner.run(
                 self.workspace_index,
-                self.documents[uri],
+                doc,
                 input_text=str(input_text),
                 start_rule=(
                     str(start_rule)
