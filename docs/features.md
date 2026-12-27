@@ -4,16 +4,46 @@
 features for Lark grammar (`.lark`) files, including multi-file workspace
 navigation backed by open in-memory buffers.
 
-## Diagnostics & Multi-File Validation
+## Diagnostics, Two-Phase Analysis & LALR(1)
 
 * Parses documents with the dedicated `lark4ls.lark` grammar and reports syntax
   errors with 0-based LSP coordinates.
-* Validates duplicate rules/terminals, shadowed template parameters, and
-  undefined symbol references (respecting local template parameter scope).
-* Runs Lark runtime validation (`parser="earley"`) with a custom in-memory
-  import loader connected to `WorkspaceIndex`, so unsaved edits in open tabs
-  are validated immediately across dependent grammars.
+* Uses `TwoPhaseAnalysisScheduler` (default `100 ms` fast AST phase + `300 ms`
+  deferred model phase) preserving the last valid AST/symbol snapshot during
+  transient typing errors.
+* Runs dual **Earley / LALR(1)** validation (`lark.analysis.parser`:
+  `"earley"`, `"lalr"`, or `"both"`) with exhaustive `LALR_Analyzer` conflict
+  reporting (`lalr-shift-reduce`, `lalr-reduce-reduce`) and
+  `DiagnosticRelatedInformation`.
+* Supports per-file `// lark-lint:` headers (`parser=`, `start=`, `lexer=`,
+  `ignore=`) and line suppressions (`disable-next-line`, `disable-line`).
+* Runs Lark runtime validation with a custom in-memory import loader connected
+  to `WorkspaceIndex`, so unsaved edits in open tabs are validated immediately.
 * Supports modular sub-grammars without `start` and abstract `%declare` rules.
+
+## Static Linter & Improvements
+
+* `unused-import`, `unused-template-param`, `unreachable-symbol` (tagged with
+  `DiagnosticTag.Unnecessary`; sub-grammars without `start` are protected).
+* `unproductive-recursion` (direct and mutual CFG productivity fixpoint).
+* `redundant-inline-modifier` (`?rule` where every alternative is aliased or
+  keeps 2+ children).
+* `regex-shadowing` and `regex-collision` powered by `interegular` (without
+  false positives for idiomatic `str` vs `re` at equal priority).
+* Non-intrusive structural suggestions via `lark/documentImprovements` and
+  optional `CodeLens` (`left-factor`, `extract-literal`, `inline-bridge`,
+  `collapse-imports`, `template-candidate`).
+
+## Quick Fixes & AST Refactorings
+
+* **Quick Fixes** (`textDocument/codeAction`): auto-import from `common` or
+  workspace modules, create rule/terminal stubs, remove unused imports,
+  parameters, unreachable symbols, or redundant `?`, collapse `%import`, and
+  insert `// lark-lint: disable-next-line` suppressions.
+* **AST Refactorings** (`textDocument/codeAction` and `lark/refactoringEdits`):
+  `extract_rule`, `extract_terminal`, `inline_symbol`, `left_factor`,
+  `inline_import`, `extract_to_file`, `convert_to_template`, and
+  `collapse_imports`.
 
 ## Import Resolution
 
@@ -66,5 +96,5 @@ navigation backed by open in-memory buffers.
 * **CodeLens**: displays workspace reference counts on primary definitions and
   `overrides`/`extends` navigation lenses pointing to imported base symbols.
 * **Formatting**: full-document and range formatting powered by
-  `lark-parser-formatter` (`0.3.0+`), honoring `.lark-formatter.toml` and
-  `[tool.lark.format]` in `pyproject.toml`.
+  `lark-parser-formatter` (`0.4.0+`, honoring `.lark-formatter.toml`,
+  `[tool.lark.format]` in `pyproject.toml`, and `lark.format.*` fallback).
