@@ -217,7 +217,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 20
+max-complexity = 12
 
 [tool.ruff.lint.isort]
 known-first-party = [

@@ -54,6 +54,24 @@ def _trimmed_ast_end_line(start_line: int, raw_end_line: int, lines: list[str]) 
     return end_line
 
 
+def _close_region(
+    stack: list[int],
+    end_line: int,
+    ranges: list[FoldingRange],
+) -> None:
+    if not stack:
+        return
+    open_ln = stack.pop()
+    if end_line > open_ln:
+        ranges.append(
+            FoldingRange(
+                start_line=open_ln,
+                end_line=end_line,
+                kind=FoldingRangeKind.Region,
+            )
+        )
+
+
 def _collect_region_and_comment_ranges(lines: list[str]) -> list[FoldingRange]:
     """Scan lines for ``#region``/``#endregion``, ``lark-fmt: off/on``, and comment blocks."""
     ranges: list[FoldingRange] = []
@@ -83,40 +101,16 @@ def _collect_region_and_comment_ranges(lines: list[str]) -> list[FoldingRange]:
         if _REGION_START_RE.match(line):
             _flush_comment_block()
             region_stack.append(idx)
-            continue
-        if _REGION_END_RE.match(line):
+        elif _REGION_END_RE.match(line):
             _flush_comment_block()
-            if region_stack:
-                open_ln = region_stack.pop()
-                if idx > open_ln:
-                    ranges.append(
-                        FoldingRange(
-                            start_line=open_ln,
-                            end_line=idx,
-                            kind=FoldingRangeKind.Region,
-                        )
-                    )
-            continue
-
-        if _FMT_OFF_RE.match(line):
+            _close_region(region_stack, idx, ranges)
+        elif _FMT_OFF_RE.match(line):
             _flush_comment_block()
             fmt_stack.append(idx)
-            continue
-        if _FMT_ON_RE.match(line):
+        elif _FMT_ON_RE.match(line):
             _flush_comment_block()
-            if fmt_stack:
-                open_ln = fmt_stack.pop()
-                if idx > open_ln:
-                    ranges.append(
-                        FoldingRange(
-                            start_line=open_ln,
-                            end_line=idx,
-                            kind=FoldingRangeKind.Region,
-                        )
-                    )
-            continue
-
-        if _is_standalone_comment(line) and not _is_region_marker(line):
+            _close_region(fmt_stack, idx, ranges)
+        elif _is_standalone_comment(line) and not _is_region_marker(line):
             if comment_start is None:
                 comment_start = idx
             comment_end = idx

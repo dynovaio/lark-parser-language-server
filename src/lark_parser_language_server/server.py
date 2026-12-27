@@ -72,18 +72,60 @@ from pygls.server import LanguageServer
 from lark_parser_language_server import __version__
 from lark_parser_language_server.code_lens import compute_code_lenses
 from lark_parser_language_server.document import LarkDocument
+from lark_parser_language_server.playground.runner import PlaygroundRunner
 from lark_parser_language_server.refactoring.actions import execute_refactoring
 from lark_parser_language_server.refactoring.quick_fixes import compute_code_actions
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
 from lark_parser_language_server.scheduler import TwoPhaseAnalysisScheduler
 from lark_parser_language_server.semantic_tokens import SEMANTIC_TOKENS_LEGEND
+from lark_parser_language_server.visualization.graphs import (
+    build_dependency_graph,
+    build_lalr_state_graph,
+)
+from lark_parser_language_server.visualization.railroad import build_railroad_model
 from lark_parser_language_server.workspace import WorkspaceIndex, uri_to_path
 
 DOCUMENT_IMPORTS_METHOD = "lark/documentImports"
 DOCUMENT_IMPROVEMENTS_METHOD = "lark/documentImprovements"
 REFACTORING_EDITS_METHOD = "lark/refactoringEdits"
+RAILROAD_MODEL_METHOD = "lark/railroadModel"
+DEPENDENCY_GRAPH_METHOD = "lark/dependencyGraph"
+LALR_STATE_GRAPH_METHOD = "lark/lalrStateGraph"
+PARSE_PREVIEW_METHOD = "lark/parsePreview"
 
 logger = logging.getLogger(__name__)
+
+
+def _to_plain_data(value: Any) -> Any:
+    """Recursively convert ``pygls.protocol.Object`` (namedtuple) values to plain dicts/lists."""
+    if hasattr(value, "_asdict"):
+        return {k: _to_plain_data(v) for k, v in value._asdict().items()}
+    if isinstance(value, dict):
+        return {k: _to_plain_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain_data(item) for item in value]
+    return value
+
+
+def _extract_param(
+    params: Any,
+    camel_key: str,
+    snake_key: str,
+    default: Any = None,
+) -> Any:
+    """Read a request parameter supporting dict, ``pygls.protocol.Object``, and camel/snake case."""
+    plain = _to_plain_data(params)
+    if isinstance(plain, dict):
+        if camel_key in plain:
+            return plain[camel_key]
+        if snake_key in plain:
+            return plain[snake_key]
+        return default
+    if hasattr(params, camel_key):
+        return _to_plain_data(getattr(params, camel_key))
+    if hasattr(params, snake_key):
+        return _to_plain_data(getattr(params, snake_key))
+    return default
 
 
 def _parse_lsp_range(raw_range: Any) -> Range:
@@ -153,6 +195,7 @@ class LarkLanguageServer(LanguageServer):
             text_document_sync_kind=TextDocumentSyncKind.Full,
         )
         self.workspace_index = WorkspaceIndex()
+        self.playground_runner = PlaygroundRunner()
         self.documents: dict[str, LarkDocument] = self.workspace_index.open_documents
         self.scheduler = TwoPhaseAnalysisScheduler(
             workspace_index=self.workspace_index,
@@ -217,6 +260,10 @@ class LarkLanguageServer(LanguageServer):
             DOCUMENT_IMPORTS_METHOD: self.document_imports_handler(),
             DOCUMENT_IMPROVEMENTS_METHOD: self.document_improvements_handler(),
             REFACTORING_EDITS_METHOD: self.refactoring_edits_handler(),
+            RAILROAD_MODEL_METHOD: self.railroad_model_handler(),
+            DEPENDENCY_GRAPH_METHOD: self.dependency_graph_handler(),
+            LALR_STATE_GRAPH_METHOD: self.lalr_state_graph_handler(),
+            PARSE_PREVIEW_METHOD: self.parse_preview_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -246,16 +293,7 @@ class LarkLanguageServer(LanguageServer):
         except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
             logger.debug("Skipping workspace/codeLens/refresh", exc_info=True)
 
-    def _apply_settings(self, settings: Any) -> bool:
-        """Apply Lark workspace settings and return True if re-analysis is needed."""
-        needs_reanalysis = False
-        import_paths = _extract_lark_setting(settings, "lark.grammar.importPaths", None)
-        if isinstance(import_paths, list):
-            normalized = [str(p) for p in import_paths if isinstance(p, str)]
-            if normalized != self.workspace_index.import_paths:
-                self.workspace_index.import_paths = normalized
-                needs_reanalysis = True
-
+    def _apply_codelens_settings(self, settings: Any) -> None:
         codelens_enabled = _extract_lark_setting(
             settings, "lark.codeLens.references.enabled", None
         )
@@ -267,6 +305,39 @@ class LarkLanguageServer(LanguageServer):
         )
         if isinstance(imp_lens, bool):
             self.workspace_index.code_lens_improvements_enabled = imp_lens
+
+        playground_lens = _extract_lark_setting(
+            settings, "lark.codeLens.playground.enabled", None
+        )
+        if isinstance(playground_lens, bool):
+            self.workspace_index.code_lens_playground_enabled = playground_lens
+
+    def _apply_debounce_settings(self, settings: Any) -> None:
+        diag_ms = _extract_lark_setting(
+            settings, "lark.analysis.diagnosticsDebounce", None
+        )
+        if isinstance(diag_ms, int) and not isinstance(diag_ms, bool) and diag_ms >= 0:
+            self.workspace_index.diagnostics_debounce_ms = diag_ms
+
+        model_ms = _extract_lark_setting(settings, "lark.analysis.modelDebounce", None)
+        if (
+            isinstance(model_ms, int)
+            and not isinstance(model_ms, bool)
+            and model_ms >= 0
+        ):
+            self.workspace_index.model_debounce_ms = model_ms
+
+    def _apply_settings(self, settings: Any) -> bool:
+        """Apply Lark workspace settings and return True if re-analysis is needed."""
+        needs_reanalysis = False
+        import_paths = _extract_lark_setting(settings, "lark.grammar.importPaths", None)
+        if isinstance(import_paths, list):
+            normalized = [str(p) for p in import_paths if isinstance(p, str)]
+            if normalized != self.workspace_index.import_paths:
+                self.workspace_index.import_paths = normalized
+                needs_reanalysis = True
+
+        self._apply_codelens_settings(settings)
 
         parser_mode = _extract_lark_setting(settings, "lark.analysis.parser", None)
         if parser_mode in {"earley", "lalr", "both"}:
@@ -281,19 +352,7 @@ class LarkLanguageServer(LanguageServer):
                 self.workspace_index.analysis_start_rules = norm_starts
                 needs_reanalysis = True
 
-        diag_ms = _extract_lark_setting(
-            settings, "lark.analysis.diagnosticsDebounce", None
-        )
-        if isinstance(diag_ms, int) and not isinstance(diag_ms, bool) and diag_ms >= 0:
-            self.workspace_index.diagnostics_debounce_ms = diag_ms
-
-        model_ms = _extract_lark_setting(settings, "lark.analysis.modelDebounce", None)
-        if (
-            isinstance(model_ms, int)
-            and not isinstance(model_ms, bool)
-            and model_ms >= 0
-        ):
-            self.workspace_index.model_debounce_ms = model_ms
+        self._apply_debounce_settings(settings)
 
         dismissed = _extract_lark_setting(settings, "lark.improvements.dismissed", None)
         if isinstance(dismissed, dict):
@@ -632,24 +691,26 @@ class LarkLanguageServer(LanguageServer):
     def refactoring_edits_handler(self) -> Callable[[Any], WorkspaceEdit]:
         def _refactoring_edits(params: Any) -> WorkspaceEdit:
             """Compute validated WorkspaceEdit for ``lark/refactoringEdits``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
 
-            if isinstance(params, dict):
-                action = params.get("action")
-                raw_range = params.get("range")
-                options = params.get("options")
+            if isinstance(plain_params, dict):
+                action = plain_params.get("action")
+                raw_range = plain_params.get("range")
+                raw_options = plain_params.get("options")
             else:
                 action = getattr(params, "action", None)
                 raw_range = getattr(params, "range", None)
-                options = getattr(params, "options", None)
+                raw_options = getattr(params, "options", None)
 
             if not isinstance(action, str) or not action:
                 raise JsonRpcInvalidParams(message="Missing 'action' parameter.")
 
+            options = _to_plain_data(raw_options)
             lsp_range = _parse_lsp_range(raw_range)
             return execute_refactoring(
                 self.workspace_index,
@@ -670,6 +731,153 @@ class LarkLanguageServer(LanguageServer):
             return self.documents[uri].get_document_improvements()
 
         return _document_improvements
+
+    def railroad_model_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _railroad_model(params: Any) -> dict[str, Any]:
+            """Return normalized EBNF railroad diagrams for ``lark/railroadModel``."""
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            rule_name = _extract_param(plain_params, "ruleName", "rule_name", None)
+            include_terminals = bool(
+                _extract_param(
+                    plain_params, "includeTerminals", "include_terminals", True
+                )
+            )
+            expand_templates = bool(
+                _extract_param(
+                    plain_params, "expandTemplates", "expand_templates", True
+                )
+            )
+            include_imported = bool(
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", False
+                )
+            )
+            return build_railroad_model(
+                self.workspace_index,
+                self.documents[uri],
+                rule_name=rule_name
+                if isinstance(rule_name, str) and rule_name
+                else None,
+                include_terminals=include_terminals,
+                expand_templates=expand_templates,
+                include_imported=include_imported,
+            )
+
+        return _railroad_model
+
+    def dependency_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _dependency_graph(params: Any) -> dict[str, Any]:
+            """Return symbol dependency graph with Tarjan SCCs for ``lark/dependencyGraph``."""
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            include_terminals = bool(
+                _extract_param(
+                    plain_params, "includeTerminals", "include_terminals", True
+                )
+            )
+            include_imported = bool(
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", True
+                )
+            )
+            return build_dependency_graph(
+                self.workspace_index,
+                self.documents[uri],
+                include_terminals=include_terminals,
+                include_imported=include_imported,
+            )
+
+        return _dependency_graph
+
+    def lalr_state_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _lalr_state_graph(params: Any) -> dict[str, Any]:
+            """Return deterministic LALR(1) state graph for ``lark/lalrStateGraph``."""
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            rule_filter = _extract_param(
+                plain_params, "ruleFilter", "rule_filter", None
+            )
+            max_states = _extract_param(plain_params, "maxStates", "max_states", 250)
+            return build_lalr_state_graph(
+                self.workspace_index,
+                self.documents[uri],
+                rule_filter=(
+                    rule_filter
+                    if isinstance(rule_filter, str) and rule_filter
+                    else None
+                ),
+                max_states=(
+                    int(max_states)
+                    if isinstance(max_states, int) and not isinstance(max_states, bool)
+                    else 250
+                ),
+            )
+
+        return _lalr_state_graph
+
+    def parse_preview_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _parse_preview(params: Any) -> dict[str, Any]:
+            """Run cached in-memory parse preview for ``lark/parsePreview``."""
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            input_text = _extract_param(plain_params, "inputText", "input_text", None)
+            if input_text is None:
+                input_text = _extract_param(plain_params, "input", "input", "")
+            start_rule = _extract_param(plain_params, "startRule", "start_rule", None)
+            parser = _extract_param(plain_params, "parser", "parser", "earley")
+            lexer = _extract_param(plain_params, "lexer", "lexer", "auto")
+            ambiguity = _extract_param(
+                plain_params, "ambiguity", "ambiguity", "resolve"
+            )
+            keep_all_tokens = bool(
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
+            )
+            maybe_placeholders = bool(
+                _extract_param(
+                    plain_params, "maybePlaceholders", "maybe_placeholders", False
+                )
+            )
+            raw_timeout = _extract_param(plain_params, "timeoutMs", "timeout_ms", 2000)
+            timeout_ms = (
+                int(raw_timeout)
+                if isinstance(raw_timeout, int) and not isinstance(raw_timeout, bool)
+                else 2000
+            )
+            return self.playground_runner.run(
+                self.workspace_index,
+                self.documents[uri],
+                input_text=str(input_text),
+                start_rule=(
+                    str(start_rule)
+                    if isinstance(start_rule, str) and start_rule
+                    else None
+                ),
+                parser=str(parser) if isinstance(parser, str) else "earley",
+                lexer=str(lexer) if isinstance(lexer, str) else "auto",
+                ambiguity=str(ambiguity) if isinstance(ambiguity, str) else "resolve",
+                keep_all_tokens=keep_all_tokens,
+                maybe_placeholders=maybe_placeholders,
+                timeout_ms=timeout_ms,
+            )
+
+        return _parse_preview
 
     def document_formatting_handler(
         self,

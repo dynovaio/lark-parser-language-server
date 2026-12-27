@@ -449,6 +449,47 @@ class LarkDocument:
                     return (stmt, tok_range.to_lsp_range())
         return None
 
+    def _resolve_import_alias_origin(
+        self,
+        cursor: SymbolPosition,
+    ) -> Location | None:
+        if self._workspace_index is None or self._ast is None:
+            return None
+        for stmt in self._ast.statements:
+            if not isinstance(stmt, Import) or stmt.alias is None:
+                continue
+            sym_tok = stmt.symbols[0]
+            if cursor not in SymbolRange.from_token(sym_tok):
+                continue
+            _, target_doc = self._workspace_index.resolve_import_module(self, stmt.path)
+            if target_doc is None:
+                continue
+            origin = self._workspace_index.resolve_symbol_origin(
+                target_doc, str(sym_tok)
+            )
+            if origin is not None:
+                origin_doc, origin_def = origin
+                return origin_def.to_lsp_location(
+                    origin_doc.uri, use_selection_range=True
+                )
+        return None
+
+    def _find_local_param_definition(
+        self,
+        symbol_name: str,
+        cursor: SymbolPosition,
+    ) -> Location | None:
+        for definitions in self._symbol_table.definitions.values():
+            for definition in definitions:
+                if definition.directives & Directives.IMPORTED:
+                    continue
+                children = definition.children or {}
+                if symbol_name in children and cursor in definition.range:
+                    return children[symbol_name][0].to_lsp_location(
+                        self.uri, use_selection_range=True
+                    )
+        return None
+
     def get_definition_location_at(
         self,
         line: int,
@@ -479,36 +520,16 @@ class LarkDocument:
 
         # 2. Local template parameter {x} (skip Directives.IMPORTED alias children)
         cursor = SymbolPosition(line=line, column=column)
-        for definitions in self._symbol_table.definitions.values():
-            for definition in definitions:
-                if definition.directives & Directives.IMPORTED:
-                    continue
-                children = definition.children or {}
-                if symbol_name in children and cursor in definition.range:
-                    param_def = children[symbol_name][0]
-                    return param_def.to_lsp_location(self.uri, use_selection_range=True)
+        param_loc = self._find_local_param_definition(symbol_name, cursor)
+        if param_loc is not None:
+            return param_loc
 
         # 3. Cross-file imported symbol (from %import line or rule usage)
         if self._workspace_index is not None:
             # Handle cursor on original symbol name in `%import mod.ORIG -> ALIAS`
-            if self._ast is not None:
-                for stmt in self._ast.statements:
-                    if not isinstance(stmt, Import) or stmt.alias is None:
-                        continue
-                    sym_tok = stmt.symbols[0]
-                    if cursor in SymbolRange.from_token(sym_tok):
-                        _, target_doc = self._workspace_index.resolve_import_module(
-                            self, stmt.path
-                        )
-                        if target_doc is not None:
-                            origin = self._workspace_index.resolve_symbol_origin(
-                                target_doc, str(sym_tok)
-                            )
-                            if origin is not None:
-                                origin_doc, origin_def = origin
-                                return origin_def.to_lsp_location(
-                                    origin_doc.uri, use_selection_range=True
-                                )
+            alias_loc = self._resolve_import_alias_origin(cursor)
+            if alias_loc is not None:
+                return alias_loc
 
             origin = self._workspace_index.resolve_symbol_origin(
                 self, symbol_name, prefer_imported=False
@@ -759,6 +780,32 @@ class LarkDocument:
             )
         return items
 
+    def _get_param_completions(
+        self,
+        cursor: SymbolPosition,
+    ) -> tuple[list[CompletionItem], set[str]]:
+        completions: list[CompletionItem] = []
+        param_names: set[str] = set()
+        for definitions in self._symbol_table.definitions.values():
+            for definition in definitions:
+                if definition.directives & Directives.IMPORTED:
+                    continue
+                children = definition.children or {}
+                if not (children and cursor in definition.range):
+                    continue
+                for p_name in children:
+                    if p_name not in param_names:
+                        param_names.add(p_name)
+                        completions.append(
+                            CompletionItem(
+                                label=p_name,
+                                kind=CompletionItemKind.TypeParameter,
+                                detail="Template parameter",
+                                sort_text=f"0_{p_name}",
+                            )
+                        )
+        return completions, param_names
+
     def get_completions(self, line: int, col: int) -> list[CompletionItem]:
         """Get context-aware completion suggestions at the given position."""
         prefix = self._logical_prefix_before_cursor(line, col)
@@ -766,28 +813,8 @@ class LarkDocument:
         if import_items is not None:
             return import_items
 
-        completions: list[CompletionItem] = []
-
-        # Include local template parameters first when inside a parameterized rule/term
         cursor = SymbolPosition(line=line, column=col)
-        param_names: set[str] = set()
-        for definitions in self._symbol_table.definitions.values():
-            for definition in definitions:
-                if definition.directives & Directives.IMPORTED:
-                    continue
-                children = definition.children or {}
-                if children and cursor in definition.range:
-                    for p_name in children:
-                        if p_name not in param_names:
-                            param_names.add(p_name)
-                            completions.append(
-                                CompletionItem(
-                                    label=p_name,
-                                    kind=CompletionItemKind.TypeParameter,
-                                    detail="Template parameter",
-                                    sort_text=f"0_{p_name}",
-                                )
-                            )
+        completions, param_names = self._get_param_completions(cursor)
 
         for name, definitions in self._effective_symbol_table().definitions.items():
             if not definitions or name in param_names:
@@ -799,8 +826,7 @@ class LarkDocument:
         has_leading_percent = False
         if 0 <= line < len(self.lines):
             line_text = self.lines[line]
-            clamped_col = max(0, min(col, len(line_text)))
-            word_start = clamped_col
+            word_start = max(0, min(col, len(line_text)))
             while word_start > 0 and (
                 line_text[word_start - 1].isalnum() or line_text[word_start - 1] == "_"
             ):

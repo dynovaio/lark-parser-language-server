@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from lark_parser_formatter import FormatterConfig, FormatterError, format_fragment
 from lsprotocol.types import (
@@ -433,142 +433,135 @@ def _kind_allowed(
     )
 
 
+def _try_make_action(
+    title: str,
+    kind: CodeActionKind,
+    data: dict[str, Any],
+    builder: Any,
+) -> CodeAction | None:
+    try:
+        edit = builder()
+    except JsonRpcInvalidParams:
+        return None
+    return CodeAction(title=title, kind=kind, edit=edit, data=data)
+
+
+def _collect_extract_actions(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    lsp_range: Range,
+) -> list[CodeAction]:
+    if lsp_range.start == lsp_range.end:
+        return []
+    candidates = [
+        _try_make_action(
+            "Extract selection to rule",
+            CodeActionKind.RefactorExtract,
+            {"action": "extract_rule"},
+            lambda: extract_selection(workspace_index, doc, lsp_range, kind=Kind.RULE),
+        ),
+        _try_make_action(
+            "Extract selection to terminal",
+            CodeActionKind.RefactorExtract,
+            {"action": "extract_terminal"},
+            lambda: extract_selection(
+                workspace_index, doc, lsp_range, kind=Kind.TERMINAL
+            ),
+        ),
+    ]
+    return [a for a in candidates if a is not None]
+
+
+def _collect_inline_actions(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    lsp_range: Range,
+) -> list[CodeAction]:
+    sym_info = doc.get_symbol_at_position(
+        lsp_range.start.line, lsp_range.start.character
+    )
+    if sym_info is None or not can_inline_symbol(doc, sym_info[0]):
+        return []
+    sym_name, start_col, end_col = sym_info
+    occ_range = Range(
+        start=Position(line=lsp_range.start.line, character=start_col),
+        end=Position(line=lsp_range.start.line, character=end_col),
+    )
+    is_reference = any(
+        ref.range.start.line == lsp_range.start.line
+        and ref.range.start.column == start_col
+        for ref in doc._symbol_table.references.get(sym_name, [])
+    )
+    actions: list[CodeAction] = []
+    if is_reference:
+        one_action = _try_make_action(
+            f"Inline '{sym_name}' at this occurrence",
+            CodeActionKind.RefactorInline,
+            {
+                "action": "inline_symbol",
+                "symbol": sym_name,
+                "occurrenceRange": {
+                    "start": {
+                        "line": occ_range.start.line,
+                        "character": occ_range.start.character,
+                    },
+                    "end": {
+                        "line": occ_range.end.line,
+                        "character": occ_range.end.character,
+                    },
+                },
+                "removeDefinition": False,
+            },
+            lambda: inline_symbol(
+                workspace_index,
+                doc,
+                sym_name,
+                occurrence_range=occ_range,
+                remove_definition=False,
+            ),
+        )
+        if one_action is not None:
+            actions.append(one_action)
+    all_action = _try_make_action(
+        f"Inline all occurrences of '{sym_name}'",
+        CodeActionKind.RefactorInline,
+        {"action": "inline_symbol", "symbol": sym_name},
+        lambda: inline_symbol(workspace_index, doc, sym_name, remove_definition=True),
+    )
+    if all_action is not None:
+        actions.append(all_action)
+    return actions
+
+
 def _collect_refactoring_actions(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
     lsp_range: Range,
 ) -> list[CodeAction]:
-    actions: list[CodeAction] = []
-    has_selection = lsp_range.start != lsp_range.end
-
-    if has_selection:
-        try:
-            edit_r = extract_selection(workspace_index, doc, lsp_range, kind=Kind.RULE)
-            actions.append(
-                CodeAction(
-                    title="Extract selection to rule",
-                    kind=CodeActionKind.RefactorExtract,
-                    edit=edit_r,
-                    data={"action": "extract_rule"},
-                )
-            )
-        except JsonRpcInvalidParams:
-            pass
-        try:
-            edit_t = extract_selection(
-                workspace_index, doc, lsp_range, kind=Kind.TERMINAL
-            )
-            actions.append(
-                CodeAction(
-                    title="Extract selection to terminal",
-                    kind=CodeActionKind.RefactorExtract,
-                    edit=edit_t,
-                    data={"action": "extract_terminal"},
-                )
-            )
-        except JsonRpcInvalidParams:
-            pass
-
-    sym_info = doc.get_symbol_at_position(
-        lsp_range.start.line, lsp_range.start.character
-    )
-    if sym_info is not None and can_inline_symbol(doc, sym_info[0]):
-        sym_name, start_col, end_col = sym_info
-        occ_range = Range(
-            start=Position(line=lsp_range.start.line, character=start_col),
-            end=Position(line=lsp_range.start.line, character=end_col),
-        )
-        is_reference = any(
-            ref.range.start.line == lsp_range.start.line
-            and ref.range.start.column == start_col
-            for ref in doc._symbol_table.references.get(sym_name, [])
-        )
-        if is_reference:
-            try:
-                edit_one = inline_symbol(
-                    workspace_index,
-                    doc,
-                    sym_name,
-                    occurrence_range=occ_range,
-                    remove_definition=False,
-                )
-                actions.append(
-                    CodeAction(
-                        title=f"Inline '{sym_name}' at this occurrence",
-                        kind=CodeActionKind.RefactorInline,
-                        edit=edit_one,
-                        data={
-                            "action": "inline_symbol",
-                            "symbol": sym_name,
-                            "occurrenceRange": {
-                                "start": {
-                                    "line": occ_range.start.line,
-                                    "character": occ_range.start.character,
-                                },
-                                "end": {
-                                    "line": occ_range.end.line,
-                                    "character": occ_range.end.character,
-                                },
-                            },
-                            "removeDefinition": False,
-                        },
-                    )
-                )
-            except JsonRpcInvalidParams:
-                pass
-        try:
-            edit_in = inline_symbol(
-                workspace_index, doc, sym_name, remove_definition=True
-            )
-            actions.append(
-                CodeAction(
-                    title=f"Inline all occurrences of '{sym_name}'",
-                    kind=CodeActionKind.RefactorInline,
-                    edit=edit_in,
-                    data={"action": "inline_symbol", "symbol": sym_name},
-                )
-            )
-        except JsonRpcInvalidParams:
-            pass
-
-    try:
-        lf_edit = left_factor_rule(workspace_index, doc, lsp_range)
-        actions.append(
-            CodeAction(
-                title="Left-factor common prefix",
-                kind=CodeActionKind.RefactorRewrite,
-                edit=lf_edit,
-                data={"action": "left_factor"},
-            )
-        )
-    except JsonRpcInvalidParams:
-        pass
-
-    try:
-        imp_edit = inline_import_directive(workspace_index, doc, lsp_range)
-        actions.append(
-            CodeAction(
-                title="Inline %import directive",
-                kind=CodeActionKind.RefactorInline,
-                edit=imp_edit,
-                data={"action": "inline_import"},
-            )
-        )
-    except JsonRpcInvalidParams:
-        pass
-
-    try:
-        tpl_edit = convert_to_template(workspace_index, doc, lsp_range)
-        actions.append(
-            CodeAction(
-                title="Convert repeated pattern to template",
-                kind=CodeActionKind.RefactorRewrite,
-                edit=tpl_edit,
-                data={"action": "convert_to_template"},
-            )
-        )
-    except JsonRpcInvalidParams:
-        pass
+    actions = _collect_extract_actions(workspace_index, doc, lsp_range)
+    actions.extend(_collect_inline_actions(workspace_index, doc, lsp_range))
+    for action in (
+        _try_make_action(
+            "Left-factor common prefix",
+            CodeActionKind.RefactorRewrite,
+            {"action": "left_factor"},
+            lambda: left_factor_rule(workspace_index, doc, lsp_range),
+        ),
+        _try_make_action(
+            "Inline %import directive",
+            CodeActionKind.RefactorInline,
+            {"action": "inline_import"},
+            lambda: inline_import_directive(workspace_index, doc, lsp_range),
+        ),
+        _try_make_action(
+            "Convert repeated pattern to template",
+            CodeActionKind.RefactorRewrite,
+            {"action": "convert_to_template"},
+            lambda: convert_to_template(workspace_index, doc, lsp_range),
+        ),
+    ):
+        if action is not None:
+            actions.append(action)
 
     for imp in doc.get_document_improvements():
         if imp["kind"] == "collapse-imports":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -135,54 +136,43 @@ def _strip_strings_and_regexes(text: str) -> str:
     return re.sub(r"/(?!\/)(?:\\/|\\\\|[^/])*/[imslux]*", " ", cleaned)
 
 
+def _consume_delimited_char(
+    ch: str,
+    delimiter: str,
+    escaped: bool,
+) -> tuple[bool, bool]:
+    """Advance escape/delimiter state inside a string or regex literal."""
+    if escaped:
+        return True, False
+    if ch == "\\":
+        return True, True
+    if ch == delimiter:
+        return False, False
+    return True, False
+
+
 def _strip_comments_from_text(text: str) -> str:
     """Strip ``//`` and ``#`` comments outside strings and regex literals."""
     out: list[str] = []
     i = 0
     n = len(text)
-    in_str = False
-    in_regex = False
+    delimiter = ""
     escaped = False
     while i < n:
         ch = text[i]
-        if in_str:
+        if delimiter:
             out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
+            in_lit, escaped = _consume_delimited_char(ch, delimiter, escaped)
+            if not in_lit:
+                delimiter = ""
             i += 1
             continue
-        if in_regex:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == "/":
-                in_regex = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+        if ch == "#" or (ch == "/" and i + 1 < n and text[i + 1] == "/"):
             while i < n and text[i] != "\n":
                 i += 1
             continue
-        if ch == "#":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/":
-            in_regex = True
-            out.append(ch)
-            i += 1
-            continue
+        if ch in {'"', "/"}:
+            delimiter = ch
         out.append(ch)
         i += 1
     return "".join(out)
@@ -451,6 +441,41 @@ def _build_left_factored_rhs(
     return rhs
 
 
+def _find_factorable_stmt(
+    doc: LarkDocument,
+    lsp_range: Range,
+    rule_name: str | None,
+) -> Rule | Term | None:
+    if rule_name is not None and doc._ast is not None:
+        return next(
+            (
+                s
+                for s in doc._ast.statements
+                if isinstance(s, (Rule, Term)) and str(s.name) == rule_name
+            ),
+            None,
+        )
+    found = _find_containing_stmt(doc, lsp_range)
+    if isinstance(found, (Rule, Term)):
+        return found
+    if isinstance(found, (Override, Extend)):
+        return found.definition
+    return None
+
+
+def _compute_lcp(sequences: list[list[str]]) -> list[str]:
+    lcp = list(sequences[0])
+    for seq in sequences[1:]:
+        new_len = 0
+        for a, b in zip(lcp, seq, strict=False):
+            if a == b:
+                new_len += 1
+            else:
+                break
+        lcp = lcp[:new_len]
+    return lcp
+
+
 def left_factor_rule(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
@@ -459,19 +484,7 @@ def left_factor_rule(
     rule_name: str | None = None,
 ) -> WorkspaceEdit:
     """Left-factor alternatives sharing a common leading prefix in a rule or terminal."""
-    stmt: Rule | Term | None = None
-    if rule_name is not None and doc._ast is not None:
-        for s in doc._ast.statements:
-            if isinstance(s, (Rule, Term)) and str(s.name) == rule_name:
-                stmt = s
-                break
-    else:
-        found = _find_containing_stmt(doc, lsp_range)
-        if isinstance(found, (Rule, Term)):
-            stmt = found
-        elif isinstance(found, (Override, Extend)):
-            stmt = found.definition
-
+    stmt = _find_factorable_stmt(doc, lsp_range, rule_name)
     if stmt is None or len(stmt.expansions) < 2:
         raise JsonRpcInvalidParams(
             message="No rule/terminal with factorable alternatives at cursor."
@@ -494,20 +507,9 @@ def left_factor_rule(
 
     members = groups[chosen_key]
     member_indices = {idx for idx, _ in members}
-    # Compute longest common prefix among members
-    lcp = list(members[0][1])
-    for _, seq in members[1:]:
-        new_len = 0
-        for a, b in zip(lcp, seq, strict=False):
-            if a == b:
-                new_len += 1
-            else:
-                break
-        lcp = lcp[:new_len]
-
+    lcp = _compute_lcp([seq for _, seq in members])
     suffixes = [seq[len(lcp) :] for _, seq in members]
-    shared_alias = chosen_key[1]
-    factored_alt = _build_left_factored_rhs(lcp, suffixes, shared_alias)
+    factored_alt = _build_left_factored_rhs(lcp, suffixes, chosen_key[1])
 
     final_alts: list[str] = []
     inserted = False
@@ -518,9 +520,7 @@ def left_factor_rule(
                 inserted = True
             continue
         raw = " ".join(texts)
-        if alias:
-            raw = f"{raw} -> {alias}"
-        final_alts.append(raw)
+        final_alts.append(f"{raw} -> {alias}" if alias else raw)
 
     header_rng = SymbolRange.from_meta(stmt.meta)
     stmt_full_rng = _full_statement_range(doc, header_rng)
@@ -861,6 +861,29 @@ def _infer_symbols_in_range(doc: LarkDocument, lsp_range: Range) -> list[str]:
     return names
 
 
+def _execute_inline_action(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    lsp_range: Range,
+    opts: dict[str, Any],
+) -> WorkspaceEdit:
+    symbol = opts.get("symbol")
+    if not symbol:
+        sym_info = doc.get_symbol_at_position(
+            lsp_range.start.line, lsp_range.start.character
+        )
+        symbol = sym_info[0] if sym_info else None
+    if not symbol:
+        raise JsonRpcInvalidParams(message="No symbol found to inline.")
+    return inline_symbol(
+        workspace_index,
+        doc,
+        str(symbol),
+        occurrence_range=_coerce_lsp_range(opts.get("occurrenceRange")),
+        remove_definition=bool(opts.get("removeDefinition", False)),
+    )
+
+
 def execute_refactoring(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
@@ -870,70 +893,73 @@ def execute_refactoring(
 ) -> WorkspaceEdit:
     """Dispatch a ``lark/refactoringEdits`` action request."""
     opts = options or {}
-    if action == "extract_rule":
-        return extract_selection(
+    handlers: dict[str, Callable[[], WorkspaceEdit]] = {
+        "extract_rule": lambda: extract_selection(
             workspace_index,
             doc,
             lsp_range,
             kind=Kind.RULE,
             new_name=opts.get("newName"),
             replace_all=bool(opts.get("replaceAll", False)),
-        )
-    if action == "extract_terminal":
-        return extract_selection(
+        ),
+        "extract_terminal": lambda: extract_selection(
             workspace_index,
             doc,
             lsp_range,
             kind=Kind.TERMINAL,
             new_name=opts.get("newName"),
             replace_all=bool(opts.get("replaceAll", True)),
-        )
-    if action == "inline_symbol":
-        symbol = opts.get("symbol")
-        if not symbol:
-            sym_info = doc.get_symbol_at_position(
-                lsp_range.start.line, lsp_range.start.character
-            )
-            symbol = sym_info[0] if sym_info else None
-        if not symbol:
-            raise JsonRpcInvalidParams(message="No symbol found to inline.")
-        return inline_symbol(
-            workspace_index,
-            doc,
-            str(symbol),
-            occurrence_range=_coerce_lsp_range(opts.get("occurrenceRange")),
-            remove_definition=bool(opts.get("removeDefinition", False)),
-        )
-    if action == "left_factor":
-        return left_factor_rule(
-            workspace_index,
-            doc,
-            lsp_range,
-            rule_name=opts.get("ruleName"),
-        )
-    if action == "collapse_imports":
-        mod_path = opts.get("modulePath")
-        if not mod_path:
-            raise JsonRpcInvalidParams(message="Missing 'modulePath' option.")
-        return collapse_module_imports(workspace_index, doc, str(mod_path))
-    if action == "inline_import":
-        return inline_import_directive(workspace_index, doc, lsp_range)
-    if action == "extract_to_file":
-        target_uri = opts.get("targetUri")
-        symbol_names = opts.get("symbolNames") or _infer_symbols_in_range(
-            doc, lsp_range
-        )
-        if not target_uri:
-            raise JsonRpcInvalidParams(message="Missing 'targetUri' option.")
-        return extract_to_imported_file(
-            workspace_index, doc, str(target_uri), list(symbol_names)
-        )
-    if action == "convert_to_template":
-        return convert_to_template(
+        ),
+        "inline_symbol": lambda: _execute_inline_action(
+            workspace_index, doc, lsp_range, opts
+        ),
+        "left_factor": lambda: left_factor_rule(
+            workspace_index, doc, lsp_range, rule_name=opts.get("ruleName")
+        ),
+        "collapse_imports": lambda: _execute_collapse_imports(
+            workspace_index, doc, opts
+        ),
+        "inline_import": lambda: inline_import_directive(
+            workspace_index, doc, lsp_range
+        ),
+        "extract_to_file": lambda: _execute_extract_to_file(
+            workspace_index, doc, lsp_range, opts
+        ),
+        "convert_to_template": lambda: convert_to_template(
             workspace_index,
             doc,
             lsp_range,
             template_name=opts.get("templateName"),
             rule_name=opts.get("ruleName"),
-        )
-    raise JsonRpcInvalidParams(message=f"Unknown refactoring action '{action}'.")
+        ),
+    }
+    handler = handlers.get(action)
+    if handler is None:
+        raise JsonRpcInvalidParams(message=f"Unknown refactoring action '{action}'.")
+    return handler()
+
+
+def _execute_collapse_imports(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    opts: dict[str, Any],
+) -> WorkspaceEdit:
+    mod_path = opts.get("modulePath")
+    if not mod_path:
+        raise JsonRpcInvalidParams(message="Missing 'modulePath' option.")
+    return collapse_module_imports(workspace_index, doc, str(mod_path))
+
+
+def _execute_extract_to_file(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    lsp_range: Range,
+    opts: dict[str, Any],
+) -> WorkspaceEdit:
+    target_uri = opts.get("targetUri")
+    symbol_names = opts.get("symbolNames") or _infer_symbols_in_range(doc, lsp_range)
+    if not target_uri:
+        raise JsonRpcInvalidParams(message="Missing 'targetUri' option.")
+    return extract_to_imported_file(
+        workspace_index, doc, str(target_uri), list(symbol_names)
+    )

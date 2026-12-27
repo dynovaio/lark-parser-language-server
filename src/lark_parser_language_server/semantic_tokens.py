@@ -158,6 +158,65 @@ def _build_symbol_modifier_map(doc: LarkDocument) -> dict[str, int]:
     return result
 
 
+def _index_declare_roles(
+    stmt: Declare,
+    token_roles: dict[tuple[int, int], tuple[int, int]],
+) -> None:
+    for sym in stmt.symbols:
+        mods = _MOD_BIT["declaration"] | _MOD_BIT["abstract"]
+        if str(sym).startswith("_"):
+            mods |= _MOD_BIT["readonly"]
+        token_roles[_token_pos_0(sym)] = (_symbol_type_idx(sym), mods)
+
+
+def _index_import_roles(
+    stmt: Import,
+    token_roles: dict[tuple[int, int], tuple[int, int]],
+) -> None:
+    is_stdlib = _is_stdlib_import_path(stmt.path)
+    ns_mods = _MOD_BIT["defaultLibrary"] if is_stdlib else 0
+    for path_tok in stmt.path_tokens:
+        token_roles[_token_pos_0(path_tok)] = (_TYPE_INDEX["namespace"], ns_mods)
+    sym_mods = _MOD_BIT["declaration"] | ns_mods
+    for sym in stmt.symbols:
+        s_mods = sym_mods | (_MOD_BIT["readonly"] if str(sym).startswith("_") else 0)
+        token_roles[_token_pos_0(sym)] = (_symbol_type_idx(sym), s_mods)
+    if stmt.alias is not None:
+        a_mods = sym_mods | (
+            _MOD_BIT["readonly"] if str(stmt.alias).startswith("_") else 0
+        )
+        token_roles[_token_pos_0(stmt.alias)] = (_symbol_type_idx(stmt.alias), a_mods)
+
+
+def _index_rule_or_term(
+    node: Rule | Term,
+    *,
+    is_modified: bool,
+    scope_meta_node: Rule | Term | Override | Extend,
+    token_roles: dict[tuple[int, int], tuple[int, int]],
+    param_scopes: list[tuple[SymbolRange, frozenset[str]]],
+) -> None:
+    base_mods = _MOD_BIT["declaration"] | _MOD_BIT["definition"]
+    if str(node.name).startswith("_"):
+        base_mods |= _MOD_BIT["readonly"]
+    if is_modified or "?" in (node.modifiers or []):
+        base_mods |= _MOD_BIT["modification"]
+
+    token_roles[_token_pos_0(node.name)] = (_symbol_type_idx(node.name), base_mods)
+
+    params = getattr(node, "parameters", None) or []
+    if params:
+        param_names = frozenset(str(p) for p in params)
+        for param in params:
+            p_mods = _MOD_BIT["declaration"]
+            if str(param).startswith("_"):
+                p_mods |= _MOD_BIT["readonly"]
+            token_roles[_token_pos_0(param)] = (_TYPE_INDEX["parameter"], p_mods)
+        param_scopes.append((SymbolRange.from_meta(scope_meta_node.meta), param_names))
+
+    _collect_expansion_aliases(node.expansions, token_roles)
+
+
 def _index_ast_roles(
     ast: Ast,
 ) -> tuple[
@@ -168,72 +227,27 @@ def _index_ast_roles(
     token_roles: dict[tuple[int, int], tuple[int, int]] = {}
     param_scopes: list[tuple[SymbolRange, frozenset[str]]] = []
 
-    def _index_rule_or_term(
-        node: Rule | Term,
-        *,
-        is_modified: bool,
-        scope_meta_node: Rule | Term | Override | Extend,
-    ) -> None:
-        base_mods = _MOD_BIT["declaration"] | _MOD_BIT["definition"]
-        name_str = str(node.name)
-        if name_str.startswith("_"):
-            base_mods |= _MOD_BIT["readonly"]
-        if is_modified or "?" in (node.modifiers or []):
-            base_mods |= _MOD_BIT["modification"]
-
-        token_roles[_token_pos_0(node.name)] = (_symbol_type_idx(node.name), base_mods)
-
-        params = getattr(node, "parameters", None) or []
-        if params:
-            param_names = frozenset(str(p) for p in params)
-            for param in params:
-                p_mods = _MOD_BIT["declaration"]
-                if str(param).startswith("_"):
-                    p_mods |= _MOD_BIT["readonly"]
-                token_roles[_token_pos_0(param)] = (_TYPE_INDEX["parameter"], p_mods)
-            param_scopes.append(
-                (SymbolRange.from_meta(scope_meta_node.meta), param_names)
-            )
-
-        _collect_expansion_aliases(node.expansions, token_roles)
-
     for stmt in ast.statements:
-        if isinstance(stmt, Rule):
-            _index_rule_or_term(stmt, is_modified=False, scope_meta_node=stmt)
-        elif isinstance(stmt, Term):
-            _index_rule_or_term(stmt, is_modified=False, scope_meta_node=stmt)
-        elif isinstance(stmt, (Override, Extend)):
-            _index_rule_or_term(stmt.definition, is_modified=True, scope_meta_node=stmt)
-        elif isinstance(stmt, Declare):
-            for sym in stmt.symbols:
-                mods = _MOD_BIT["declaration"] | _MOD_BIT["abstract"]
-                if str(sym).startswith("_"):
-                    mods |= _MOD_BIT["readonly"]
-                token_roles[_token_pos_0(sym)] = (_symbol_type_idx(sym), mods)
-        elif isinstance(stmt, Import):
-            is_stdlib = _is_stdlib_import_path(stmt.path)
-            ns_mods = _MOD_BIT["defaultLibrary"] if is_stdlib else 0
-            for path_tok in stmt.path_tokens:
-                token_roles[_token_pos_0(path_tok)] = (
-                    _TYPE_INDEX["namespace"],
-                    ns_mods,
-                )
-            sym_mods = _MOD_BIT["declaration"] | (
-                _MOD_BIT["defaultLibrary"] if is_stdlib else 0
+        if isinstance(stmt, (Rule, Term)):
+            _index_rule_or_term(
+                stmt,
+                is_modified=False,
+                scope_meta_node=stmt,
+                token_roles=token_roles,
+                param_scopes=param_scopes,
             )
-            for sym in stmt.symbols:
-                s_mods = sym_mods | (
-                    _MOD_BIT["readonly"] if str(sym).startswith("_") else 0
-                )
-                token_roles[_token_pos_0(sym)] = (_symbol_type_idx(sym), s_mods)
-            if stmt.alias is not None:
-                a_mods = sym_mods | (
-                    _MOD_BIT["readonly"] if str(stmt.alias).startswith("_") else 0
-                )
-                token_roles[_token_pos_0(stmt.alias)] = (
-                    _symbol_type_idx(stmt.alias),
-                    a_mods,
-                )
+        elif isinstance(stmt, (Override, Extend)):
+            _index_rule_or_term(
+                stmt.definition,
+                is_modified=True,
+                scope_meta_node=stmt,
+                token_roles=token_roles,
+                param_scopes=param_scopes,
+            )
+        elif isinstance(stmt, Declare):
+            _index_declare_roles(stmt, token_roles)
+        elif isinstance(stmt, Import):
+            _index_import_roles(stmt, token_roles)
         elif isinstance(stmt, Ignore):
             _collect_expansion_aliases(stmt.expansions, token_roles)
 
@@ -330,6 +344,41 @@ def _encode_entries(entries: list[_SemanticEntry]) -> list[int]:
     return data
 
 
+def _entry_for_token(
+    tok: Token,
+    token_roles: dict[tuple[int, int], tuple[int, int]],
+    param_scopes: list[tuple[SymbolRange, frozenset[str]]],
+    symbol_modifiers: dict[str, int],
+) -> _SemanticEntry | None:
+    if "\n" in tok.value or "\r" in tok.value:
+        return None
+    line, col = _token_pos_0(tok)
+    length = len(tok.value)
+    if length <= 0:
+        return None
+    if tok.type in _KEYWORD_TOKEN_TYPES:
+        return _SemanticEntry(line, col, length, _TYPE_INDEX["keyword"], 0)
+    if tok.type in _OPERATOR_TOKEN_TYPES:
+        return _SemanticEntry(line, col, length, _TYPE_INDEX["operator"], 0)
+    if tok.type == "NUMBER":
+        return _SemanticEntry(line, col, length, _TYPE_INDEX["number"], 0)
+    if tok.type not in {"RULE", "TERMINAL"}:
+        return None
+    role = token_roles.get((line, col))
+    if role is not None:
+        type_idx, mod_mask = role
+    elif _is_in_param_scope(tok.value, line, col, param_scopes):
+        type_idx = _TYPE_INDEX["parameter"]
+        mod_mask = _MOD_BIT["readonly"] if tok.value.startswith("_") else 0
+    else:
+        type_idx = _symbol_type_idx(tok)
+        mod_mask = symbol_modifiers.get(
+            tok.value,
+            _MOD_BIT["readonly"] if tok.value.startswith("_") else 0,
+        )
+    return _SemanticEntry(line, col, length, type_idx, mod_mask)
+
+
 def compute_semantic_tokens(
     doc: LarkDocument,
     range_: LspRange | None = None,
@@ -347,35 +396,7 @@ def compute_semantic_tokens(
 
     entries: list[_SemanticEntry] = []
     for tok in _lex_tokens_resilient(doc.source):
-        if "\n" in tok.value or "\r" in tok.value:
-            continue
-        line, col = _token_pos_0(tok)
-        length = len(tok.value)
-        if length <= 0:
-            continue
-
-        entry: _SemanticEntry | None = None
-        if tok.type in _KEYWORD_TOKEN_TYPES:
-            entry = _SemanticEntry(line, col, length, _TYPE_INDEX["keyword"], 0)
-        elif tok.type in _OPERATOR_TOKEN_TYPES:
-            entry = _SemanticEntry(line, col, length, _TYPE_INDEX["operator"], 0)
-        elif tok.type == "NUMBER":
-            entry = _SemanticEntry(line, col, length, _TYPE_INDEX["number"], 0)
-        elif tok.type in {"RULE", "TERMINAL"}:
-            role = token_roles.get((line, col))
-            if role is not None:
-                type_idx, mod_mask = role
-            elif _is_in_param_scope(tok.value, line, col, param_scopes):
-                type_idx = _TYPE_INDEX["parameter"]
-                mod_mask = _MOD_BIT["readonly"] if tok.value.startswith("_") else 0
-            else:
-                type_idx = _symbol_type_idx(tok)
-                mod_mask = symbol_modifiers.get(
-                    tok.value,
-                    _MOD_BIT["readonly"] if tok.value.startswith("_") else 0,
-                )
-            entry = _SemanticEntry(line, col, length, type_idx, mod_mask)
-
+        entry = _entry_for_token(tok, token_roles, param_scopes, symbol_modifiers)
         if entry is not None and _in_requested_range(entry, range_):
             entries.append(entry)
 

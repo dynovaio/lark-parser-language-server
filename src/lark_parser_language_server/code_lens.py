@@ -79,15 +79,50 @@ def _build_improvement_lenses(
     return lenses
 
 
+def _build_playground_lenses(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+) -> list[CodeLens]:
+    if not workspace_index.code_lens_playground_enabled:
+        return []
+    declared_only = set(doc._get_unimplemented_declared_rules())
+    lenses: list[CodeLens] = []
+    for name, definitions in doc._symbol_table.definitions.items():
+        if not definitions or name in declared_only:
+            continue
+        for definition in definitions:
+            if not _is_local_primary(definition):
+                continue
+            if definition.kind.name != "RULE" or definition.children:
+                continue
+            lens_range = LspRange(
+                start=definition.selection_range.start.to_lsp_position(),
+                end=definition.selection_range.end.to_lsp_position(),
+            )
+            lenses.append(
+                CodeLens(
+                    range=lens_range,
+                    command=Command(
+                        title="▶ Test Rule",
+                        command="lark-parser.openPlayground",
+                        arguments=[doc.uri, definition.name],
+                    ),
+                )
+            )
+            break
+    return lenses
+
+
 def compute_code_lenses(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
 ) -> list[CodeLens]:
-    """Compute reference-count, override/extend, and improvement CodeLenses."""
+    """Compute reference-count, override/extend, improvement, and playground CodeLenses."""
     lenses: list[CodeLens] = []
     if workspace_index.code_lens_references_enabled:
         lenses.extend(_build_reference_and_inheritance_lenses(workspace_index, doc))
     lenses.extend(_build_improvement_lenses(workspace_index, doc))
+    lenses.extend(_build_playground_lenses(workspace_index, doc))
     return lenses
 
 

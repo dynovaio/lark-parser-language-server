@@ -56,8 +56,12 @@ from lsprotocol.types import (
 from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
+    DEPENDENCY_GRAPH_METHOD,
     DOCUMENT_IMPORTS_METHOD,
     DOCUMENT_IMPROVEMENTS_METHOD,
+    LALR_STATE_GRAPH_METHOD,
+    PARSE_PREVIEW_METHOD,
+    RAILROAD_MODEL_METHOD,
     REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
 )
@@ -117,8 +121,12 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_CODE_ACTION,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
+            DEPENDENCY_GRAPH_METHOD,
             DOCUMENT_IMPORTS_METHOD,
             DOCUMENT_IMPROVEMENTS_METHOD,
+            LALR_STATE_GRAPH_METHOD,
+            PARSE_PREVIEW_METHOD,
+            RAILROAD_MODEL_METHOD,
             REFACTORING_EDITS_METHOD,
         }
 
@@ -941,6 +949,99 @@ class TestLarkLanguageServer:
             )
         )
         assert res.changes is not None
+
+    def test_custom_endpoints_with_pygls_stdio_deserialization(self, tmp_path):
+        """Validate custom lark/* endpoints with pygls.protocol.Object payloads."""
+        import json
+
+        server = LarkLanguageServer()
+        g_file = tmp_path / "stdio.lark"
+        src = 'start: expr\nexpr: expr "+" "1" | "1"\n'
+        g_file.write_text(src, encoding="utf-8")
+        uri = g_file.as_uri()
+        server.workspace_index.open_document(uri, src)
+
+        def _deserialize(method: str, params: dict):
+            raw = json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            )
+            msg = json.loads(raw, object_hook=server.lsp._deserialize_message)
+            return msg.params
+
+        # lark/refactoringEdits with nested pygls Object options (newName)
+        ref_params = _deserialize(
+            REFACTORING_EDITS_METHOD,
+            {
+                "textDocument": {"uri": uri},
+                "action": "extract_rule",
+                "range": {
+                    "start": {"line": 1, "character": 11},
+                    "end": {"line": 1, "character": 14},
+                },
+                "options": {"newName": "plus_tok", "replaceAll": False},
+            },
+        )
+        ref_res = server.refactoring_edits_handler()(ref_params)
+        assert ref_res.changes is not None
+        assert any("plus_tok" in edit.new_text for edit in ref_res.changes[uri])
+
+        # lark/railroadModel
+        rr_params = _deserialize(
+            RAILROAD_MODEL_METHOD,
+            {
+                "textDocument": {"uri": uri},
+                "ruleName": "expr",
+                "includeTerminals": False,
+                "expandTemplates": False,
+                "includeImported": False,
+            },
+        )
+        rr_res = server.railroad_model_handler()(rr_params)
+        assert [d["name"] for d in rr_res["diagrams"]] == ["expr"]
+
+        # lark/dependencyGraph
+        dep_params = _deserialize(
+            DEPENDENCY_GRAPH_METHOD,
+            {
+                "textDocument": {"uri": uri},
+                "includeTerminals": False,
+                "includeImported": False,
+            },
+        )
+        dep_res = server.dependency_graph_handler()(dep_params)
+        assert any(n["id"] == "expr" for n in dep_res["nodes"])
+
+        # lark/lalrStateGraph
+        lalr_params = _deserialize(
+            LALR_STATE_GRAPH_METHOD,
+            {
+                "textDocument": {"uri": uri},
+                "ruleFilter": "expr",
+                "maxStates": 50,
+            },
+        )
+        lalr_res = server.lalr_state_graph_handler()(lalr_params)
+        assert lalr_res["ok"] is True
+
+        # lark/parsePreview accepting "input" alias and omitted startRule
+        prev_params = _deserialize(
+            PARSE_PREVIEW_METHOD,
+            {
+                "textDocument": {"uri": uri},
+                "input": "1+1",
+                "parser": "earley",
+                "lexer": "auto",
+                "ambiguity": "resolve",
+                "keepAllTokens": False,
+                "maybePlaceholders": False,
+                "timeoutMs": 1000,
+            },
+        )
+        prev_res = server.parse_preview_handler()(prev_params)
+        assert prev_res["ok"] is True
+        assert prev_res["startRule"] == "start"
+        assert prev_res["parseTree"]["id"] == "n0"
+        assert "expr" in prev_res["availableStartRules"]
 
     def test_maybe_refresh_code_lenses_handles_support_and_transport_error(
         self, mocker

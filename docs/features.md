@@ -93,8 +93,36 @@ navigation backed by open in-memory buffers.
   scoping for template parameters and `->` tree aliases, collision checks, and
   stdlib protection (unaliased stdlib symbols are blocked; local aliases are
   editable).
-* **CodeLens**: displays workspace reference counts on primary definitions and
-  `overrides`/`extends` navigation lenses pointing to imported base symbols.
+* **CodeLens**: displays workspace reference counts on primary definitions,
+  `overrides`/`extends` navigation lenses pointing to imported base symbols,
+  and optional `▶ Test Rule` lenses (`lark-parser.openPlayground`) controlled by
+  `lark.codeLens.playground.enabled` (default `false`).
 * **Formatting**: full-document and range formatting powered by
   `lark-parser-formatter` (`0.4.0+`, honoring `.lark-formatter.toml`,
   `[tool.lark.format]` in `pyproject.toml`, and `lark.format.*` fallback).
+
+## Visualization & Live Playground
+
+* **Railroad Diagram Model** (`lark/railroadModel`): returns normalized EBNF
+  syntax trees (`choice`, `sequence`, `empty`, `optional`, `zero_or_more`,
+  `one_or_more` with `item (sep item)*` separator folding, `repeat`,
+  `nonterminal`, `terminal`, `literal`, `regex`, `char_range`, `alias`, and
+  `template_call` with optional in-place expansion and cycle protection).
+  Consolidates `%override`/`%extend` statements and falls back to the last
+  valid AST during live edits.
+* **Dependency Graph** (`lark/dependencyGraph`): builds a directed graph of
+  local, imported, and unresolved rules/terminals with edge kinds (`reference`,
+  `template_arg`, `ignore`, `override`, `extend`), reachability analysis from
+  effective start rules, and Tarjan SCC cycle detection.
+* **LALR(1) State Graph** (`lark/lalrStateGraph`): extracts deterministic
+  BFS-numbered `LR0ItemSet` states, kernel/closure items, transitions,
+  reductions, and `shift_reduce`/`reduce_reduce` conflicts from
+  `LALR_Analyzer`, with optional `ruleFilter` and `maxStates` clamping.
+* **Live Parse Preview** (`lark/parsePreview`): compiles and runs grammars
+  directly from open in-memory buffers (including transitive `%import` buffers)
+  with an LRU cache keyed by closure SHA-256 hash and parser options, timeout
+  isolation (`timeoutMs`), incremental token streaming, serialized CSTs with
+  Earley `_ambig` forests and `maybe_placeholders` support, reverse
+  `grammarLocation` links (rules, terminals, and `->` aliases), and structured
+  diagnostics for `UnexpectedToken`, `UnexpectedCharacters` (via `exc.allowed`),
+  and `UnexpectedEOF`.
