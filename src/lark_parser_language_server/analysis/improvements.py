@@ -207,20 +207,23 @@ def _is_separated_list_expansion(exp: Expansion) -> bool:
     if len(exp.expressions) != 2:
         return False
     first, second = exp.expressions
-    if first.operators or not isinstance(first.atom, Token):
-        return False
-    if first.atom.type not in {"RULE", "TERMINAL"}:
-        return False
+    is_valid_head = (
+        not first.operators
+        and isinstance(first.atom, Token)
+        and first.atom.type in {"RULE", "TERMINAL"}
+    )
     ops = [str(op) for op in (second.operators or [])]
-    if not any(op in {"*", "+"} for op in ops):
-        return False
-    if not isinstance(second.atom, list) or len(second.atom) != 1:
+    if (
+        not is_valid_head
+        or not any(op in {"*", "+"} for op in ops)
+        or not isinstance(second.atom, list)
+        or len(second.atom) != 1
+    ):
         return False
     inner = second.atom[0].expressions
-    if len(inner) != 2:
-        return False
     return (
-        isinstance(inner[1].atom, Token)
+        len(inner) == 2
+        and isinstance(inner[1].atom, Token)
         and str(inner[1].atom) == str(first.atom)
         and not inner[1].operators
     )

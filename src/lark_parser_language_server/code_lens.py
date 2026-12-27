@@ -91,6 +91,65 @@ def compute_code_lenses(
     return lenses
 
 
+def _build_reference_lens(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    name: str,
+    definition: Definition,
+    lens_range: LspRange,
+) -> CodeLens:
+    ref_locs = workspace_index.find_all_references(doc, name, include_declaration=False)
+    count = len(ref_locs)
+    title = "1 reference" if count == 1 else f"{count} references"
+    return CodeLens(
+        range=lens_range,
+        command=Command(
+            title=title,
+            command="lark-parser.showReferences",
+            arguments=[
+                doc.uri,
+                {
+                    "line": definition.selection_range.start.line,
+                    "character": definition.selection_range.start.column,
+                },
+                [_serialize_location(loc) for loc in ref_locs],
+            ],
+        ),
+    )
+
+
+def _build_inheritance_lens(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    name: str,
+    definition: Definition,
+    lens_range: LspRange,
+) -> CodeLens | None:
+    base_origin = workspace_index.resolve_symbol_origin(doc, name, prefer_imported=True)
+    if base_origin is None or base_origin[0].uri == doc.uri:
+        return None
+    base_doc, base_def = base_origin
+    action = (
+        "overrides" if (definition.directives & Directives.OVERRIDED) else "extends"
+    )
+    module_name = (
+        base_doc._source_path.stem
+        if base_doc._source_path is not None
+        else base_doc.uri
+    )
+    return CodeLens(
+        range=lens_range,
+        command=Command(
+            title=f"{action} {module_name}.{base_def.name}",
+            command="lark-parser.openImportedGrammar",
+            arguments=[
+                base_doc.uri,
+                _serialize_range(base_def.selection_range.to_lsp_range()),
+            ],
+        ),
+    )
+
+
 def _build_reference_and_inheritance_lenses(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
@@ -103,78 +162,30 @@ def _build_reference_and_inheritance_lenses(
             continue
 
         has_local_primary = any(_is_local_primary(d) for d in definitions)
-
         for definition in definitions:
             if definition.directives & Directives.IMPORTED:
                 continue
 
-            lens_line = definition.selection_range.start.line
             lens_range = LspRange(
                 start=definition.selection_range.start.to_lsp_position(),
                 end=definition.selection_range.end.to_lsp_position(),
             )
-
-            # Emit reference count lens once per symbol: on local primary if present,
-            # otherwise on the first non-imported definition (%override/%extend).
             should_emit_refs = name not in emitted_ref_symbols and (
                 _is_local_primary(definition) if has_local_primary else True
             )
             if should_emit_refs:
                 emitted_ref_symbols.add(name)
-                ref_locs = workspace_index.find_all_references(
-                    doc, name, include_declaration=False
-                )
-                count = len(ref_locs)
-                title = "1 reference" if count == 1 else f"{count} references"
                 lenses.append(
-                    CodeLens(
-                        range=lens_range,
-                        command=Command(
-                            title=title,
-                            command="lark-parser.showReferences",
-                            arguments=[
-                                doc.uri,
-                                {
-                                    "line": lens_line,
-                                    "character": definition.selection_range.start.column,
-                                },
-                                [_serialize_location(loc) for loc in ref_locs],
-                            ],
-                        ),
+                    _build_reference_lens(
+                        workspace_index, doc, name, definition, lens_range
                     )
                 )
 
-            # Emit inheritance lens for %override / %extend referencing an imported symbol
             if definition.directives & (Directives.OVERRIDED | Directives.EXTENDED):
-                base_origin = workspace_index.resolve_symbol_origin(
-                    doc, name, prefer_imported=True
+                inh_lens = _build_inheritance_lens(
+                    workspace_index, doc, name, definition, lens_range
                 )
-                if base_origin is not None and base_origin[0].uri != doc.uri:
-                    base_doc, base_def = base_origin
-                    action = (
-                        "overrides"
-                        if (definition.directives & Directives.OVERRIDED)
-                        else "extends"
-                    )
-                    module_name = (
-                        base_doc._source_path.stem
-                        if base_doc._source_path is not None
-                        else base_doc.uri
-                    )
-                    lenses.append(
-                        CodeLens(
-                            range=lens_range,
-                            command=Command(
-                                title=f"{action} {module_name}.{base_def.name}",
-                                command="lark-parser.openImportedGrammar",
-                                arguments=[
-                                    base_doc.uri,
-                                    _serialize_range(
-                                        base_def.selection_range.to_lsp_range()
-                                    ),
-                                ],
-                            ),
-                        )
-                    )
+                if inh_lens is not None:
+                    lenses.append(inh_lens)
 
     return lenses

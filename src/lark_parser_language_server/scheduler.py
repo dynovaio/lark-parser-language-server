@@ -113,9 +113,9 @@ class TwoPhaseAnalysisScheduler:
         version: int,
         previous_doc: object,
     ) -> None:
-        self._fast_handles.pop(uri, None)
         if self._versions.get(uri) != version:
             return
+        self._fast_handles.pop(uri, None)
 
         from lark_parser_language_server.document import LarkDocument
 
@@ -131,9 +131,9 @@ class TwoPhaseAnalysisScheduler:
         self._publish(uri)
 
     def _run_model_phase(self, uri: str, version: int) -> None:
-        self._model_handles.pop(uri, None)
         if self._versions.get(uri) != version:
             return
+        self._model_handles.pop(uri, None)
 
         doc = self._workspace.open_documents.get(uri)
         if doc is None:

@@ -21,6 +21,7 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_RENAME,
     TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
     TEXT_DOCUMENT_SEMANTIC_TOKENS_RANGE,
+    WORKSPACE_CODE_LENS_REFRESH,
     WORKSPACE_DID_CHANGE_CONFIGURATION,
     WORKSPACE_DID_CHANGE_WATCHED_FILES,
     WORKSPACE_DID_CHANGE_WORKSPACE_FOLDERS,
@@ -241,10 +242,8 @@ class LarkLanguageServer(LanguageServer):
             ws_caps = getattr(caps, "workspace", None) if caps else None
             cl_caps = getattr(ws_caps, "code_lens", None) if ws_caps else None
             if cl_caps is not None and getattr(cl_caps, "refresh_support", False):
-                from lsprotocol.types import WORKSPACE_CODE_LENS_REFRESH
-
                 self.lsp.send_request(WORKSPACE_CODE_LENS_REFRESH)
-        except Exception:
+        except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
             logger.debug("Skipping workspace/codeLens/refresh", exc_info=True)
 
     def _apply_settings(self, settings: Any) -> bool:

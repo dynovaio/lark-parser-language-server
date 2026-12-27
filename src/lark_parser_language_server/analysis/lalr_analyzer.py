@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,8 @@ from lark_parser_language_server.symbol_table.flags import Directives, Kind
 
 if TYPE_CHECKING:
     from lark_parser_language_server.document import LarkDocument
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -175,6 +178,7 @@ def _collect_shift_reduce(
     la: Any,
     rule: Any,
     shift_rules: list[str],
+    *,
     severity: DiagnosticSeverity,
     seen: set[tuple[str, str, tuple[str, ...]]],
 ) -> Diagnostic | None:
@@ -256,12 +260,79 @@ def inspect_lalr_conflicts(
                 winner = max(rules, key=lambda r: r.options.priority or 0)
                 shift_rules = _find_shift_rules(itemset, la)
                 sr_diag = _collect_shift_reduce(
-                    doc, la, winner, shift_rules, severity, seen
+                    doc, la, winner, shift_rules, severity=severity, seen=seen
                 )
                 if sr_diag is not None:
                     diagnostics.append(sr_diag)
 
     return diagnostics
+
+
+def _build_earley_kwargs(
+    doc: LarkDocument,
+    workspace: Any,
+) -> dict[str, Any]:
+    """Assemble ``Lark(...)`` keyword arguments for source resolution and imports."""
+    kwargs: dict[str, Any] = {}
+    if doc._source_path is not None:
+        kwargs["source_path"] = str(doc._source_path)
+    else:
+        logger.warning(
+            "Could not resolve filesystem path for document %s. "
+            "Relative grammar imports may not work.",
+            doc.uri,
+        )
+    if workspace is not None:
+        kwargs["import_paths"] = [workspace.build_lark_import_loader(doc._source_path)]
+    return kwargs
+
+
+def _normalize_source_for_validation(doc: LarkDocument) -> str:
+    """Normalize line endings and stub unimplemented ``%declare`` rules."""
+    normalized_source = doc.source.replace("\r\n", "\n")
+    for rule_name in doc._get_unimplemented_declared_rules():
+        normalized_source += f"\n%override {rule_name}:"
+    return normalized_source
+
+
+def _run_lalr_checks(
+    doc: LarkDocument,
+    lark_inst: Lark,
+    normalized_source: str,
+    start_rules: list[str],
+    directives: LintDirectives,
+    mode: ParserMode,
+    kwargs: dict[str, Any],
+) -> list[Diagnostic]:
+    """Inspect LALR(1) conflicts and optionally run the contextual lexer."""
+    conflict_severity = (
+        DiagnosticSeverity.Error if mode == "lalr" else DiagnosticSeverity.Warning
+    )
+    lalr_diags = inspect_lalr_conflicts(doc, lark_inst, start_rules, conflict_severity)
+    has_rr = any(d.code == "lalr-reduce-reduce" for d in lalr_diags)
+    if has_rr or (directives.lexer != "contextual" and mode != "lalr"):
+        return lalr_diags
+
+    try:
+        Lark(
+            normalized_source,
+            parser="lalr",
+            lexer=directives.lexer or "contextual",
+            start=start_rules,
+            strict=False,
+            **kwargs,
+        )
+    except (GrammarError, LexError, LarkError) as err:
+        lalr_diags.append(
+            Diagnostic(
+                range=_default_range(doc),
+                message=f"LALR/lexer error: {err}",
+                severity=conflict_severity,
+                source="lark-parser-language-server",
+                code="lalr-lexer-error",
+            )
+        )
+    return lalr_diags
 
 
 def validate_runtime_grammar(
@@ -279,25 +350,6 @@ def validate_runtime_grammar(
     mode: ParserMode = directives.parser or configured_mode
 
     start_rules, start_diags = _select_start_rules(doc, directives, configured_starts)
-    kwargs: dict[str, Any] = {}
-    if doc._source_path is not None:
-        kwargs["source_path"] = str(doc._source_path)
-    else:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "Could not resolve filesystem path for document %s. "
-            "Relative grammar imports may not work.",
-            doc.uri,
-        )
-    if workspace is not None:
-        kwargs["import_paths"] = [workspace.build_lark_import_loader(doc._source_path)]
-
-    normalized_source = doc.source.replace("\r\n", "\n")
-    for rule_name in doc._get_unimplemented_declared_rules():
-        normalized_source += f"\n%override {rule_name}:"
-
-    # Check if there are only terminals (startless token-only grammar)
     has_rules = any(
         d.kind == Kind.RULE
         for defs in doc._symbol_table.definitions.values()
@@ -305,6 +357,9 @@ def validate_runtime_grammar(
     )
     if not has_rules and not start_rules:
         return RuntimeValidationResult(diagnostics=start_diags, effective_mode=mode)
+
+    kwargs = _build_earley_kwargs(doc, workspace)
+    normalized_source = _normalize_source_for_validation(doc)
 
     try:
         lark_inst = Lark(
@@ -333,35 +388,17 @@ def validate_runtime_grammar(
 
     diagnostics = list(start_diags)
     if mode in {"lalr", "both"}:
-        conflict_severity = (
-            DiagnosticSeverity.Error if mode == "lalr" else DiagnosticSeverity.Warning
+        diagnostics.extend(
+            _run_lalr_checks(
+                doc,
+                lark_inst,
+                normalized_source,
+                start_rules,
+                directives,
+                mode,
+                kwargs,
+            )
         )
-        lalr_diags = inspect_lalr_conflicts(
-            doc, lark_inst, start_rules, conflict_severity
-        )
-        diagnostics.extend(lalr_diags)
-
-        has_rr = any(d.code == "lalr-reduce-reduce" for d in lalr_diags)
-        if not has_rr and (directives.lexer == "contextual" or mode == "lalr"):
-            try:
-                Lark(
-                    normalized_source,
-                    parser="lalr",
-                    lexer=directives.lexer or "contextual",
-                    start=start_rules,
-                    strict=False,
-                    **kwargs,
-                )
-            except (GrammarError, LexError, LarkError) as err:
-                diagnostics.append(
-                    Diagnostic(
-                        range=_default_range(doc),
-                        message=f"LALR/lexer error: {err}",
-                        severity=conflict_severity,
-                        source="lark-parser-language-server",
-                        code="lalr-lexer-error",
-                    )
-                )
 
     return RuntimeValidationResult(
         diagnostics=diagnostics,

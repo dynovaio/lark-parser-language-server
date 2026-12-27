@@ -387,6 +387,85 @@ def _rename_local_stdlib_alias(
     return WorkspaceEdit(changes=changes)
 
 
+def _check_rename_collisions(
+    workspace_index: WorkspaceIndex,
+    known_docs: list[LarkDocument],
+    origin_doc: LarkDocument,
+    origin_name: str,
+    new_name: str,
+) -> None:
+    """Raise ``JsonRpcInvalidParams`` if ``new_name`` collides in any importer."""
+    if new_name == origin_name:
+        return
+    if new_name in origin_doc._symbol_table.definitions:
+        raise JsonRpcInvalidParams(
+            message=f"Symbol '{new_name}' is already defined in '{origin_doc.uri}'."
+        )
+    for candidate_doc in known_docs:
+        pairs = workspace_index._local_names_for_origin(
+            candidate_doc, origin_doc, origin_name
+        )
+        for local_name, is_aliased in pairs:
+            if (
+                not is_aliased
+                and local_name == origin_name
+                and new_name in candidate_doc._symbol_table.definitions
+            ):
+                raise JsonRpcInvalidParams(
+                    message=(
+                        f"Renaming '{origin_name}' to '{new_name}' collides with "
+                        f"an existing symbol in '{candidate_doc.uri}'."
+                    )
+                )
+
+
+def _collect_doc_rename_edits(
+    changes: dict[str, list[TextEdit]],
+    candidate_doc: LarkDocument,
+    origin_doc: LarkDocument,
+    origin_def: Definition,
+    origin_name: str,
+    local_name: str,
+    is_aliased: bool,
+    new_name: str,
+) -> None:
+    """Collect import, definition, and reference edits for one local binding."""
+    same_name = not is_aliased and local_name == origin_name
+    for definition in candidate_doc._symbol_table.definitions.get(local_name, []):
+        if candidate_doc.uri == origin_doc.uri and definition is origin_def:
+            continue
+        if definition.directives & Directives.IMPORTED:
+            imp_node = definition.ast_node
+            if isinstance(imp_node, Import):
+                for sym_tok in imp_node.symbols:
+                    if str(sym_tok) == origin_name:
+                        _add_edit(
+                            changes,
+                            candidate_doc.uri,
+                            SymbolRange.from_token(sym_tok).to_lsp_range(),
+                            new_name,
+                        )
+        elif same_name and (
+            definition.directives
+            & (Directives.OVERRIDED | Directives.EXTENDED | Directives.DECLARED)
+        ):
+            _add_edit(
+                changes,
+                candidate_doc.uri,
+                definition.selection_range.to_lsp_range(),
+                new_name,
+            )
+
+    if same_name:
+        for ref in candidate_doc._symbol_table.references.get(local_name, []):
+            _add_edit(
+                changes,
+                candidate_doc.uri,
+                ref.range.to_lsp_range(),
+                new_name,
+            )
+
+
 def rename_symbol(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
@@ -418,28 +497,9 @@ def rename_symbol(
     if all(d.uri != origin_doc.uri for d in known_docs):
         known_docs.append(origin_doc)
 
-    # Check for name collisions across origin and non-aliased importers
-    if new_name != origin_name:
-        if new_name in origin_doc._symbol_table.definitions:
-            raise JsonRpcInvalidParams(
-                message=f"Symbol '{new_name}' is already defined in '{origin_doc.uri}'."
-            )
-        for candidate_doc in known_docs:
-            pairs = workspace_index._local_names_for_origin(
-                candidate_doc, origin_doc, origin_name
-            )
-            for local_name, is_aliased in pairs:
-                if (
-                    not is_aliased
-                    and local_name == origin_name
-                    and new_name in candidate_doc._symbol_table.definitions
-                ):
-                    raise JsonRpcInvalidParams(
-                        message=(
-                            f"Renaming '{origin_name}' to '{new_name}' collides with "
-                            f"an existing symbol in '{candidate_doc.uri}'."
-                        )
-                    )
+    _check_rename_collisions(
+        workspace_index, known_docs, origin_doc, origin_name, new_name
+    )
 
     changes: dict[str, list[TextEdit]] = {}
     _add_edit(
@@ -454,41 +514,16 @@ def rename_symbol(
             candidate_doc, origin_doc, origin_name
         )
         for local_name, is_aliased in pairs:
-            for definition in candidate_doc._symbol_table.definitions.get(
-                local_name, []
-            ):
-                if candidate_doc.uri == origin_doc.uri and definition is origin_def:
-                    continue
-                if definition.directives & Directives.IMPORTED:
-                    imp_node = definition.ast_node
-                    if isinstance(imp_node, Import):
-                        for sym_tok in imp_node.symbols:
-                            if str(sym_tok) == origin_name:
-                                _add_edit(
-                                    changes,
-                                    candidate_doc.uri,
-                                    SymbolRange.from_token(sym_tok).to_lsp_range(),
-                                    new_name,
-                                )
-                elif definition.directives & (
-                    Directives.OVERRIDED | Directives.EXTENDED | Directives.DECLARED
-                ):
-                    if not is_aliased and local_name == origin_name:
-                        _add_edit(
-                            changes,
-                            candidate_doc.uri,
-                            definition.selection_range.to_lsp_range(),
-                            new_name,
-                        )
-
-            if not is_aliased and local_name == origin_name:
-                for ref in candidate_doc._symbol_table.references.get(local_name, []):
-                    _add_edit(
-                        changes,
-                        candidate_doc.uri,
-                        ref.range.to_lsp_range(),
-                        new_name,
-                    )
+            _collect_doc_rename_edits(
+                changes,
+                candidate_doc,
+                origin_doc,
+                origin_def,
+                origin_name,
+                local_name,
+                is_aliased,
+                new_name,
+            )
 
     # Sort edits bottom-to-top per file for safe application
     for uri in changes:
