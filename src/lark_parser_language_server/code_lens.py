@@ -42,14 +42,59 @@ def _is_local_primary(definition: Definition) -> bool:
     )
 
 
+def _build_improvement_lenses(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+) -> list[CodeLens]:
+    if not workspace_index.code_lens_improvements_enabled:
+        return []
+    dismissed = workspace_index.dismissed_improvements.get(doc.uri, set())
+    lenses: list[CodeLens] = []
+    for imp in doc.get_document_improvements():
+        if imp["id"] in dismissed:
+            continue
+        raw_rng = imp["range"]
+        from lsprotocol.types import Position as LspPosition
+
+        lens_range = LspRange(
+            start=LspPosition(
+                line=raw_rng["start"]["line"],
+                character=raw_rng["start"]["character"],
+            ),
+            end=LspPosition(
+                line=raw_rng["end"]["line"],
+                character=raw_rng["end"]["character"],
+            ),
+        )
+        lenses.append(
+            CodeLens(
+                range=lens_range,
+                command=Command(
+                    title=f"💡 {imp['title']}",
+                    command="lark-parser.applyImprovement",
+                    arguments=[doc.uri, imp],
+                ),
+            )
+        )
+    return lenses
+
+
 def compute_code_lenses(
     workspace_index: WorkspaceIndex,
     doc: LarkDocument,
 ) -> list[CodeLens]:
-    """Compute reference-count and override/extend CodeLenses for ``doc``."""
-    if not workspace_index.code_lens_references_enabled:
-        return []
+    """Compute reference-count, override/extend, and improvement CodeLenses."""
+    lenses: list[CodeLens] = []
+    if workspace_index.code_lens_references_enabled:
+        lenses.extend(_build_reference_and_inheritance_lenses(workspace_index, doc))
+    lenses.extend(_build_improvement_lenses(workspace_index, doc))
+    return lenses
 
+
+def _build_reference_and_inheritance_lenses(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+) -> list[CodeLens]:
     lenses: list[CodeLens] = []
     emitted_ref_symbols: set[str] = set()
 

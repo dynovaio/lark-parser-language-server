@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from lsprotocol.types import (
     INITIALIZE,
+    TEXT_DOCUMENT_CODE_ACTION,
     TEXT_DOCUMENT_CODE_LENS,
     TEXT_DOCUMENT_COMPLETION,
     TEXT_DOCUMENT_DEFINITION,
@@ -56,6 +57,8 @@ from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
     DOCUMENT_IMPORTS_METHOD,
+    DOCUMENT_IMPROVEMENTS_METHOD,
+    REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
 )
 from tests.fixtures import SIMPLE_GRAMMAR, VALID_GRAMMAR
@@ -111,9 +114,12 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_PREPARE_RENAME,
             TEXT_DOCUMENT_RENAME,
             TEXT_DOCUMENT_CODE_LENS,
+            TEXT_DOCUMENT_CODE_ACTION,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
             DOCUMENT_IMPORTS_METHOD,
+            DOCUMENT_IMPROVEMENTS_METHOD,
+            REFACTORING_EDITS_METHOD,
         }
 
         assert set(features_map.keys()) == expected_features
@@ -831,6 +837,66 @@ class TestLarkLanguageServer:
 
         lenses = server.code_lens_handler()(CodeLensParams(text_document=ident))
         assert len(lenses) >= 1
+
+    def test_code_action_and_apply_settings_coverage(self, tmp_path):
+        """Test codeAction handler and full Phase 2 _apply_settings coverage."""
+        from lsprotocol.types import CodeActionContext, CodeActionParams
+
+        server = LarkLanguageServer()
+        assert (
+            server.code_action_handler()(
+                CodeActionParams(
+                    text_document=TextDocumentIdentifier(uri="file:///missing.lark"),
+                    range=Range(Position(0, 0), Position(0, 0)),
+                    context=CodeActionContext(diagnostics=[]),
+                )
+            )
+            == []
+        )
+
+        changed = server._apply_settings(
+            {
+                "lark": {
+                    "analysis": {
+                        "parser": "both",
+                        "startRules": ["program"],
+                        "diagnosticsDebounce": 50,
+                        "modelDebounce": 150,
+                    },
+                    "codeLens": {
+                        "references": {"enabled": True},
+                        "improvements": {"enabled": False},
+                    },
+                    "improvements": {"dismissed": {"file:///a.lark": ["id1"]}},
+                    "format": {"alignColons": "none"},
+                }
+            }
+        )
+        assert changed is True
+        assert server.workspace_index.analysis_parser == "both"
+        assert server.workspace_index.analysis_start_rules == ["program"]
+        assert server.workspace_index.diagnostics_debounce_ms == 50
+        assert server.workspace_index.model_debounce_ms == 150
+        assert server.workspace_index.code_lens_improvements_enabled is False
+        assert server.workspace_index.dismissed_improvements == {
+            "file:///a.lark": {"id1"}
+        }
+        assert server.workspace_index.format_settings == {"alignColons": "none"}
+
+        g_file = tmp_path / "ca.lark"
+        src = "program: NUMBER\n"
+        g_file.write_text(src, encoding="utf-8")
+        server.workspace_index.open_document(g_file.as_uri(), src)
+        actions = server.code_action_handler()(
+            CodeActionParams(
+                text_document=TextDocumentIdentifier(uri=g_file.as_uri()),
+                range=Range(Position(0, 9), Position(0, 15)),
+                context=CodeActionContext(
+                    diagnostics=server.documents[g_file.as_uri()].get_diagnostics()
+                ),
+            )
+        )
+        assert any("Import 'NUMBER'" in a.title for a in actions)
 
     def test_publish_diagnostics(self, mocker):
         """Test publishing diagnostics with real LarkDocument."""

@@ -90,7 +90,7 @@ class TestLarkDocument:
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
 
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_error(self, mock_lark):
         """Test load document grammar error handling."""
         mock_lark.side_effect = LarkError("Grammar error")
@@ -100,7 +100,7 @@ class TestLarkDocument:
         diagnostics = doc.get_diagnostics()
         assert len(diagnostics) > 0
 
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_uses_fs_path(self, mock_lark):
         """Test file:// URIs are resolved to filesystem paths for Lark."""
         LarkDocument("file:///home/user/project/main.lark", SIMPLE_GRAMMAR)
@@ -110,8 +110,8 @@ class TestLarkDocument:
             "/home/user/project/main.lark"
         )
 
-    @patch("lark_parser_language_server.document.logger.warning")
-    @patch("lark_parser_language_server.document.Lark")
+    @patch("logging.Logger.warning")
+    @patch("lark_parser_language_server.analysis.lalr_analyzer.Lark")
     def test_load_document_grammar_non_file_uri_omits_source_path(
         self, mock_lark, mock_warning
     ):
@@ -644,7 +644,7 @@ class TestPhase2SemanticFixes:
 
     def test_b4_duplicate_tree_aliases_do_not_error_or_pollute_document_symbols(self):
         """Test repeated -> alias labels across rules/alternatives are valid and non-symbols."""
-        source = 'start: expr\nexpr: "1" -> lit\n    | "2" -> lit\nother: "3" -> lit\n'
+        source = 'start: expr | other\nexpr: "1" -> lit\n    | "2" -> lit\nother: "3" -> lit\n'
         doc = LarkDocument("file:///aliases.lark", source)
 
         assert doc.get_diagnostics() == []
