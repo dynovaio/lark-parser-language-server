@@ -2,19 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pygls.uris import from_fs_path
-
 from lark_parser_language_server.visualization.railroad import build_railroad_model
-from lark_parser_language_server.workspace import WorkspaceIndex
-
-
-def _open(tmp_path: Path, name: str, source: str) -> tuple[WorkspaceIndex, str]:
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    path = tmp_path / name
-    path.write_text(source, encoding="utf-8")
-    uri = from_fs_path(str(path))
-    ws.open_document(uri, source)
-    return ws, uri
+from tests.fixtures import open_workspace_doc, open_workspace_docs
 
 
 def test_railroad_node_types_and_quantifiers(tmp_path: Path) -> None:
@@ -27,7 +16,7 @@ def test_railroad_node_types_and_quantifiers(tmp_path: Path) -> None:
         "empty_rule:\n"
         "NUMBER: /[0-9]+/\n"
     )
-    ws, uri = _open(tmp_path, "grammar.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "grammar.lark", source)
     model = build_railroad_model(ws, ws.open_documents[uri])
     by_name = {d["name"]: d for d in model["diagrams"]}
 
@@ -68,7 +57,7 @@ def test_railroad_node_types_and_quantifiers(tmp_path: Path) -> None:
 
 def test_railroad_separator_loop_folding(tmp_path: Path) -> None:
     source = 'one: item ("," item)*\nzero: [item ("," item)*]\nitem: "x"\n'
-    ws, uri = _open(tmp_path, "sep.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "sep.lark", source)
     model = build_railroad_model(ws, ws.open_documents[uri], include_terminals=False)
     by_name = {d["name"]: d for d in model["diagrams"]}
 
@@ -92,14 +81,10 @@ def test_railroad_template_expansion_and_cycle_guard(tmp_path: Path) -> None:
     main_src = (
         '%import .lib (sep, loop)\nstart: sep{item, ","}\nbad: loop{item}\nitem: "v"\n'
     )
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    lib_path = tmp_path / "lib.lark"
-    main_path = tmp_path / "main.lark"
-    lib_path.write_text(lib_src, encoding="utf-8")
-    main_path.write_text(main_src, encoding="utf-8")
-    ws.open_document(from_fs_path(str(lib_path)), lib_src)
-    main_uri = from_fs_path(str(main_path))
-    ws.open_document(main_uri, main_src)
+    ws, uris = open_workspace_docs(
+        tmp_path, {"lib.lark": lib_src, "main.lark": main_src}
+    )
+    main_uri = uris["main.lark"]
 
     model = build_railroad_model(ws, ws.open_documents[main_uri], expand_templates=True)
     by_name = {d["name"]: d for d in model["diagrams"]}
@@ -127,12 +112,12 @@ def test_railroad_template_expansion_and_cycle_guard(tmp_path: Path) -> None:
         ws, ws.open_documents[main_uri], rule_name="sep", include_imported=True
     )
     assert len(imported["diagrams"]) == 1
-    assert imported["diagrams"][0]["sourceUri"] == from_fs_path(str(lib_path))
+    assert imported["diagrams"][0]["sourceUri"] == uris["lib.lark"]
 
 
 def test_railroad_override_extend_and_fallback_ast(tmp_path: Path) -> None:
     source = 'start: "a"\n%extend start: "b"\nother: "c"\n%override other: "d"\n'
-    ws, uri = _open(tmp_path, "mod.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "mod.lark", source)
     doc = ws.open_documents[uri]
     model = build_railroad_model(ws, doc)
     by_name = {d["name"]: d for d in model["diagrams"]}
@@ -163,14 +148,10 @@ def test_railroad_include_imported_and_template_arg_variants(tmp_path: Path) -> 
         "%import .lib (wrap, pair, LIB_TOK, lib_rule)\n"
         'start: wrap{NUMBER} pair{"a".."z", wrap{lib_rule}} pair{"k", missing_sym}\n'
     )
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    lib_path = tmp_path / "lib.lark"
-    main_path = tmp_path / "main.lark"
-    lib_path.write_text(lib_src, encoding="utf-8")
-    main_path.write_text(main_src, encoding="utf-8")
-    ws.open_document(from_fs_path(str(lib_path)), lib_src)
-    main_uri = from_fs_path(str(main_path))
-    ws.open_document(main_uri, main_src)
+    ws, uris = open_workspace_docs(
+        tmp_path, {"lib.lark": lib_src, "main.lark": main_src}
+    )
+    main_uri = uris["main.lark"]
 
     # include_imported=True without rule_name collects imported rules & terminals.
     full = build_railroad_model(
