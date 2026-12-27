@@ -226,6 +226,23 @@
   * Semantic analysis
   * Formatting
 
+## v0.8.0 (2026-12-27)
+
+### Bug Fixes
+
+- **server**: normalize pygls Object payloads in custom lark/* handlers
+
+### Code Refactoring
+
+- lower Ruff C90 max-complexity to 12
+
+### Features
+
+- **visualization,playground**: refine preview, tree node, and transition contracts
+- **playground**: add in-memory parse preview and optional CodeLens
+- **visualization**: add dependency and LALR state graphs
+- **visualization**: add EBNF railroad diagram model
+
 ## v0.7.0 (2026-12-27)
 
 ### Bug Fixes
