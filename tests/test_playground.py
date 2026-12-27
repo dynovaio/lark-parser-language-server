@@ -2,33 +2,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pygls.uris import from_fs_path
-
 from lark_parser_language_server.playground.runner import PlaygroundRunner
-from lark_parser_language_server.workspace import WorkspaceIndex
-
-
-def _open(tmp_path: Path, name: str, source: str) -> tuple[WorkspaceIndex, str]:
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    path = tmp_path / name
-    path.write_text(source, encoding="utf-8")
-    uri = from_fs_path(str(path))
-    ws.open_document(uri, source)
-    return ws, uri
+from tests.fixtures import open_workspace_doc, open_workspace_docs
 
 
 def test_playground_cache_hit_and_in_memory_import_invalidation(tmp_path: Path) -> None:
     toks_src = 'VAL: "foo"\n'
     main_src = "%import .toks.VAL\nstart: VAL\n"
-    ws = WorkspaceIndex(workspace_roots=[tmp_path])
-    toks_path = tmp_path / "toks.lark"
-    main_path = tmp_path / "main.lark"
-    toks_path.write_text(toks_src, encoding="utf-8")
-    main_path.write_text(main_src, encoding="utf-8")
-    toks_uri = from_fs_path(str(toks_path))
-    main_uri = from_fs_path(str(main_path))
-    ws.open_document(toks_uri, toks_src)
-    ws.open_document(main_uri, main_src)
+    ws, uris = open_workspace_docs(
+        tmp_path, {"toks.lark": toks_src, "main.lark": main_src}
+    )
+    toks_uri = uris["toks.lark"]
+    main_uri = uris["main.lark"]
 
     runner = PlaygroundRunner()
     first = runner.run(ws, ws.open_documents[main_uri], input_text="foo")
@@ -59,7 +44,7 @@ def test_playground_ambig_placeholders_alias_and_lalr_warning(tmp_path: Path) ->
         "NUMBER: /[0-9]+/\n"
         '%ignore " "\n'
     )
-    ws, uri = _open(tmp_path, "ambig.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "ambig.lark", source)
     runner = PlaygroundRunner()
 
     res = runner.run(
@@ -102,7 +87,9 @@ def test_playground_ambig_placeholders_alias_and_lalr_warning(tmp_path: Path) ->
     assert lalr_res["warnings"]
 
     # maybe_placeholders=True produces kind="none" nodes.
-    opt_ws, opt_uri = _open(tmp_path, "opt.lark", 'start: [A] B\nA: "a"\nB: "b"\n')
+    opt_ws, opt_uri = open_workspace_doc(
+        tmp_path, "opt.lark", 'start: [A] B\nA: "a"\nB: "b"\n'
+    )
     opt_res = runner.run(
         opt_ws,
         opt_ws.open_documents[opt_uri],
@@ -115,7 +102,7 @@ def test_playground_ambig_placeholders_alias_and_lalr_warning(tmp_path: Path) ->
 
 def test_playground_error_diagnostics(tmp_path: Path) -> None:
     source = 'start: A B\nA: "a"\nB: "b"\nWS: " "\n%ignore WS\n'
-    ws, uri = _open(tmp_path, "err.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "err.lark", source)
     runner = PlaygroundRunner()
 
     # Unexpected characters: expected terminals populated from exc.allowed.
@@ -147,7 +134,7 @@ def test_playground_auto_start_rule_and_node_ids(tmp_path: Path) -> None:
         'program: "ok" | other\n'
         'other: "no"\n'
     )
-    ws, uri = _open(tmp_path, "auto_start.lark", source)
+    ws, uri = open_workspace_doc(tmp_path, "auto_start.lark", source)
     runner = PlaygroundRunner()
 
     res = runner.run(ws, ws.open_documents[uri], input_text="ok")

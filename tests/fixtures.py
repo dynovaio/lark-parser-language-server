@@ -1,5 +1,38 @@
 """Test fixtures and sample data for lark-parser-language-server tests."""
 
+from pathlib import Path
+
+from pygls.uris import from_fs_path
+
+from lark_parser_language_server.workspace import WorkspaceIndex
+
+
+def open_workspace_docs(
+    tmp_path: Path,
+    files: dict[str, str],
+) -> tuple[WorkspaceIndex, dict[str, str]]:
+    """Write and open multiple grammar files in a single WorkspaceIndex."""
+    ws = WorkspaceIndex(workspace_roots=[tmp_path])
+    uris: dict[str, str] = {}
+    for name, source in files.items():
+        path = tmp_path / name
+        path.write_text(source, encoding="utf-8")
+        uri = from_fs_path(str(path))
+        ws.open_document(uri, source)
+        uris[name] = uri
+    return ws, uris
+
+
+def open_workspace_doc(
+    tmp_path: Path,
+    name: str,
+    source: str,
+) -> tuple[WorkspaceIndex, str]:
+    """Write and open a single grammar file in a fresh WorkspaceIndex."""
+    ws, uris = open_workspace_docs(tmp_path, {name: source})
+    return ws, uris[name]
+
+
 # Sample valid Lark grammar
 VALID_GRAMMAR = """
 start: expression

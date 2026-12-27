@@ -56,9 +56,17 @@ from lsprotocol.types import (
 from lark_parser_language_server import VERSION, __version__
 from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
+    DEBUG_START_METHOD,
+    DEBUG_STATE_METHOD,
+    DEBUG_STEP_METHOD,
+    DEBUG_STOP_METHOD,
     DEPENDENCY_GRAPH_METHOD,
+    DOCUMENT_ALIASES_METHOD,
     DOCUMENT_IMPORTS_METHOD,
     DOCUMENT_IMPROVEMENTS_METHOD,
+    GENERATE_PYTHON_STUBS_METHOD,
+    GENERATE_SENTENCES_METHOD,
+    GENERATE_STANDALONE_METHOD,
     LALR_STATE_GRAPH_METHOD,
     PARSE_PREVIEW_METHOD,
     RAILROAD_MODEL_METHOD,
@@ -121,9 +129,17 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_CODE_ACTION,
             TEXT_DOCUMENT_FORMATTING,
             TEXT_DOCUMENT_RANGE_FORMATTING,
+            DEBUG_START_METHOD,
+            DEBUG_STATE_METHOD,
+            DEBUG_STEP_METHOD,
+            DEBUG_STOP_METHOD,
             DEPENDENCY_GRAPH_METHOD,
+            DOCUMENT_ALIASES_METHOD,
             DOCUMENT_IMPORTS_METHOD,
             DOCUMENT_IMPROVEMENTS_METHOD,
+            GENERATE_PYTHON_STUBS_METHOD,
+            GENERATE_SENTENCES_METHOD,
+            GENERATE_STANDALONE_METHOD,
             LALR_STATE_GRAPH_METHOD,
             PARSE_PREVIEW_METHOD,
             RAILROAD_MODEL_METHOD,
@@ -1766,3 +1782,23 @@ class TestLarkLanguageServerIntegration:
         assert isinstance(completion_result, CompletionList)
         assert isinstance(symbol_result, list)
         # hover_result might be None, which is fine
+
+
+def test_did_close_releases_debug_sessions(tmp_path) -> None:
+    server = LarkLanguageServer()
+    path = tmp_path / "dbg_close.lark"
+    src = 'start: "x"\n'
+    path.write_text(src, encoding="utf-8")
+    uri = path.as_uri()
+    server.workspace_index.open_document(uri, src)
+
+    snap = server.debug_manager.start(
+        server.workspace_index, server.documents[uri], input_text="x"
+    )
+    sid = snap["sessionId"]
+    assert sid is not None
+    assert server.debug_manager.state(sid)["status"] == "paused"
+
+    params = DidCloseTextDocumentParams(text_document=TextDocumentIdentifier(uri=uri))
+    server.did_close_handler()(params)
+    assert server.debug_manager.state(sid)["status"] == "error"

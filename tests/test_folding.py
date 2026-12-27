@@ -123,3 +123,19 @@ class TestFoldingRanges:
         tuples = _ranges_as_tuples(doc)
         assert (0, 1, FoldingRangeKind.Imports) in tuples
         assert (3, 4, FoldingRangeKind.Imports) in tuples
+
+
+def test_folding_imports_separated_by_comments():
+    from lark_parser_language_server.document import LarkDocument
+    from lark_parser_language_server.folding import compute_folding_ranges
+
+    src = (
+        "%import common.NUMBER\n"
+        "// comment between imports\n"
+        "%import common.WORD\n"
+        "start: NUMBER WORD\n"
+        "%import common.WS\n"
+    )
+    doc = LarkDocument("file:///fold_imp.lark", src)
+    ranges = compute_folding_ranges(doc._effective_ast(), doc.lines)
+    assert any(r.start_line == 0 and r.end_line == 2 for r in ranges)

@@ -35,6 +35,7 @@ from lark_parser_language_server.syntax_tree.nodes import (
     Rule,
     Term,
 )
+from lark_parser_language_server.visualization.common import serialize_symbol_range
 
 if TYPE_CHECKING:
     from lark_parser_language_server.document import LarkDocument
@@ -65,13 +66,6 @@ class _OriginInfo:
     range_dict: dict[str, dict[str, int]]
     origin_rule_name: str
     is_alias: bool
-
-
-def _serialize_symbol_range(rng: SymbolRange) -> dict[str, dict[str, int]]:
-    return {
-        "start": {"line": rng.start.line, "character": rng.start.column},
-        "end": {"line": rng.end.line, "character": rng.end.column},
-    }
 
 
 def _offset_to_line_col(text: str, offset: int) -> tuple[int, int]:
@@ -139,7 +133,7 @@ def _index_aliases_in_expansions(
                 alias_name,
                 _OriginInfo(
                     uri=doc_uri,
-                    range_dict=_serialize_symbol_range(
+                    range_dict=serialize_symbol_range(
                         SymbolRange.from_token(exp.alias)
                     ),
                     origin_rule_name=owner_rule,
@@ -182,7 +176,7 @@ def _build_origin_index(closure_docs: list[LarkDocument]) -> dict[str, _OriginIn
                 name,
                 _OriginInfo(
                     uri=doc.uri,
-                    range_dict=_serialize_symbol_range(
+                    range_dict=serialize_symbol_range(
                         SymbolRange.from_token(target.name)
                     ),
                     origin_rule_name=name,
