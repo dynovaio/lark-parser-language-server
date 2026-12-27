@@ -96,23 +96,35 @@ PARSE_PREVIEW_METHOD = "lark/parsePreview"
 logger = logging.getLogger(__name__)
 
 
+def _to_plain_data(value: Any) -> Any:
+    """Recursively convert ``pygls.protocol.Object`` (namedtuple) values to plain dicts/lists."""
+    if hasattr(value, "_asdict"):
+        return {k: _to_plain_data(v) for k, v in value._asdict().items()}
+    if isinstance(value, dict):
+        return {k: _to_plain_data(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain_data(item) for item in value]
+    return value
+
+
 def _extract_param(
     params: Any,
     camel_key: str,
     snake_key: str,
     default: Any = None,
 ) -> Any:
-    """Read a request parameter supporting both dict/object and camel/snake case."""
-    if isinstance(params, dict):
-        if camel_key in params:
-            return params[camel_key]
-        if snake_key in params:
-            return params[snake_key]
+    """Read a request parameter supporting dict, ``pygls.protocol.Object``, and camel/snake case."""
+    plain = _to_plain_data(params)
+    if isinstance(plain, dict):
+        if camel_key in plain:
+            return plain[camel_key]
+        if snake_key in plain:
+            return plain[snake_key]
         return default
     if hasattr(params, camel_key):
-        return getattr(params, camel_key)
+        return _to_plain_data(getattr(params, camel_key))
     if hasattr(params, snake_key):
-        return getattr(params, snake_key)
+        return _to_plain_data(getattr(params, snake_key))
     return default
 
 
@@ -679,24 +691,26 @@ class LarkLanguageServer(LanguageServer):
     def refactoring_edits_handler(self) -> Callable[[Any], WorkspaceEdit]:
         def _refactoring_edits(params: Any) -> WorkspaceEdit:
             """Compute validated WorkspaceEdit for ``lark/refactoringEdits``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
 
-            if isinstance(params, dict):
-                action = params.get("action")
-                raw_range = params.get("range")
-                options = params.get("options")
+            if isinstance(plain_params, dict):
+                action = plain_params.get("action")
+                raw_range = plain_params.get("range")
+                raw_options = plain_params.get("options")
             else:
                 action = getattr(params, "action", None)
                 raw_range = getattr(params, "range", None)
-                options = getattr(params, "options", None)
+                raw_options = getattr(params, "options", None)
 
             if not isinstance(action, str) or not action:
                 raise JsonRpcInvalidParams(message="Missing 'action' parameter.")
 
+            options = _to_plain_data(raw_options)
             lsp_range = _parse_lsp_range(raw_range)
             return execute_refactoring(
                 self.workspace_index,
@@ -721,20 +735,27 @@ class LarkLanguageServer(LanguageServer):
     def railroad_model_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _railroad_model(params: Any) -> dict[str, Any]:
             """Return normalized EBNF railroad diagrams for ``lark/railroadModel``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
-            rule_name = _extract_param(params, "ruleName", "rule_name", None)
+            rule_name = _extract_param(plain_params, "ruleName", "rule_name", None)
             include_terminals = bool(
-                _extract_param(params, "includeTerminals", "include_terminals", True)
+                _extract_param(
+                    plain_params, "includeTerminals", "include_terminals", True
+                )
             )
             expand_templates = bool(
-                _extract_param(params, "expandTemplates", "expand_templates", True)
+                _extract_param(
+                    plain_params, "expandTemplates", "expand_templates", True
+                )
             )
             include_imported = bool(
-                _extract_param(params, "includeImported", "include_imported", False)
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", False
+                )
             )
             return build_railroad_model(
                 self.workspace_index,
@@ -752,16 +773,21 @@ class LarkLanguageServer(LanguageServer):
     def dependency_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _dependency_graph(params: Any) -> dict[str, Any]:
             """Return symbol dependency graph with Tarjan SCCs for ``lark/dependencyGraph``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
             include_terminals = bool(
-                _extract_param(params, "includeTerminals", "include_terminals", True)
+                _extract_param(
+                    plain_params, "includeTerminals", "include_terminals", True
+                )
             )
             include_imported = bool(
-                _extract_param(params, "includeImported", "include_imported", True)
+                _extract_param(
+                    plain_params, "includeImported", "include_imported", True
+                )
             )
             return build_dependency_graph(
                 self.workspace_index,
@@ -775,13 +801,16 @@ class LarkLanguageServer(LanguageServer):
     def lalr_state_graph_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _lalr_state_graph(params: Any) -> dict[str, Any]:
             """Return deterministic LALR(1) state graph for ``lark/lalrStateGraph``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
-            rule_filter = _extract_param(params, "ruleFilter", "rule_filter", None)
-            max_states = _extract_param(params, "maxStates", "max_states", 250)
+            rule_filter = _extract_param(
+                plain_params, "ruleFilter", "rule_filter", None
+            )
+            max_states = _extract_param(plain_params, "maxStates", "max_states", 250)
             return build_lalr_state_graph(
                 self.workspace_index,
                 self.documents[uri],
@@ -802,23 +831,30 @@ class LarkLanguageServer(LanguageServer):
     def parse_preview_handler(self) -> Callable[[Any], dict[str, Any]]:
         def _parse_preview(params: Any) -> dict[str, Any]:
             """Run cached in-memory parse preview for ``lark/parsePreview``."""
-            uri = self._extract_document_uri(params)
+            plain_params = _to_plain_data(params)
+            uri = self._extract_document_uri(plain_params)
             if uri is None or uri not in self.documents:
                 raise JsonRpcInvalidParams(
                     message="Document is not open or missing URI."
                 )
-            input_text = _extract_param(params, "inputText", "input_text", "")
-            start_rule = _extract_param(params, "startRule", "start_rule", "start")
-            parser = _extract_param(params, "parser", "parser", "earley")
-            lexer = _extract_param(params, "lexer", "lexer", "auto")
-            ambiguity = _extract_param(params, "ambiguity", "ambiguity", "resolve")
+            input_text = _extract_param(plain_params, "inputText", "input_text", "")
+            start_rule = _extract_param(
+                plain_params, "startRule", "start_rule", "start"
+            )
+            parser = _extract_param(plain_params, "parser", "parser", "earley")
+            lexer = _extract_param(plain_params, "lexer", "lexer", "auto")
+            ambiguity = _extract_param(
+                plain_params, "ambiguity", "ambiguity", "resolve"
+            )
             keep_all_tokens = bool(
-                _extract_param(params, "keepAllTokens", "keep_all_tokens", False)
+                _extract_param(plain_params, "keepAllTokens", "keep_all_tokens", False)
             )
             maybe_placeholders = bool(
-                _extract_param(params, "maybePlaceholders", "maybe_placeholders", False)
+                _extract_param(
+                    plain_params, "maybePlaceholders", "maybe_placeholders", False
+                )
             )
-            raw_timeout = _extract_param(params, "timeoutMs", "timeout_ms", 2000)
+            raw_timeout = _extract_param(plain_params, "timeoutMs", "timeout_ms", 2000)
             timeout_ms = (
                 int(raw_timeout)
                 if isinstance(raw_timeout, int) and not isinstance(raw_timeout, bool)
