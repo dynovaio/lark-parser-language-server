@@ -58,6 +58,7 @@ from lark_parser_language_server.document import LarkDocument
 from lark_parser_language_server.server import (
     DOCUMENT_IMPORTS_METHOD,
     DOCUMENT_IMPROVEMENTS_METHOD,
+    RAILROAD_MODEL_METHOD,
     REFACTORING_EDITS_METHOD,
     LarkLanguageServer,
 )
@@ -119,6 +120,7 @@ class TestLarkLanguageServer:
             TEXT_DOCUMENT_RANGE_FORMATTING,
             DOCUMENT_IMPORTS_METHOD,
             DOCUMENT_IMPROVEMENTS_METHOD,
+            RAILROAD_MODEL_METHOD,
             REFACTORING_EDITS_METHOD,
         }
 

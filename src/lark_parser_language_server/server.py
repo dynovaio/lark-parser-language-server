@@ -77,13 +77,35 @@ from lark_parser_language_server.refactoring.quick_fixes import compute_code_act
 from lark_parser_language_server.rename import prepare_rename, rename_symbol
 from lark_parser_language_server.scheduler import TwoPhaseAnalysisScheduler
 from lark_parser_language_server.semantic_tokens import SEMANTIC_TOKENS_LEGEND
+from lark_parser_language_server.visualization.railroad import build_railroad_model
 from lark_parser_language_server.workspace import WorkspaceIndex, uri_to_path
 
 DOCUMENT_IMPORTS_METHOD = "lark/documentImports"
 DOCUMENT_IMPROVEMENTS_METHOD = "lark/documentImprovements"
 REFACTORING_EDITS_METHOD = "lark/refactoringEdits"
+RAILROAD_MODEL_METHOD = "lark/railroadModel"
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_param(
+    params: Any,
+    camel_key: str,
+    snake_key: str,
+    default: Any = None,
+) -> Any:
+    """Read a request parameter supporting both dict/object and camel/snake case."""
+    if isinstance(params, dict):
+        if camel_key in params:
+            return params[camel_key]
+        if snake_key in params:
+            return params[snake_key]
+        return default
+    if hasattr(params, camel_key):
+        return getattr(params, camel_key)
+    if hasattr(params, snake_key):
+        return getattr(params, snake_key)
+    return default
 
 
 def _parse_lsp_range(raw_range: Any) -> Range:
@@ -217,6 +239,7 @@ class LarkLanguageServer(LanguageServer):
             DOCUMENT_IMPORTS_METHOD: self.document_imports_handler(),
             DOCUMENT_IMPROVEMENTS_METHOD: self.document_improvements_handler(),
             REFACTORING_EDITS_METHOD: self.refactoring_edits_handler(),
+            RAILROAD_MODEL_METHOD: self.railroad_model_handler(),
         }
 
     def _setup_features(self) -> None:
@@ -676,6 +699,37 @@ class LarkLanguageServer(LanguageServer):
             return self.documents[uri].get_document_improvements()
 
         return _document_improvements
+
+    def railroad_model_handler(self) -> Callable[[Any], dict[str, Any]]:
+        def _railroad_model(params: Any) -> dict[str, Any]:
+            """Return normalized EBNF railroad diagrams for ``lark/railroadModel``."""
+            uri = self._extract_document_uri(params)
+            if uri is None or uri not in self.documents:
+                raise JsonRpcInvalidParams(
+                    message="Document is not open or missing URI."
+                )
+            rule_name = _extract_param(params, "ruleName", "rule_name", None)
+            include_terminals = bool(
+                _extract_param(params, "includeTerminals", "include_terminals", True)
+            )
+            expand_templates = bool(
+                _extract_param(params, "expandTemplates", "expand_templates", True)
+            )
+            include_imported = bool(
+                _extract_param(params, "includeImported", "include_imported", False)
+            )
+            return build_railroad_model(
+                self.workspace_index,
+                self.documents[uri],
+                rule_name=rule_name
+                if isinstance(rule_name, str) and rule_name
+                else None,
+                include_terminals=include_terminals,
+                expand_templates=expand_templates,
+                include_imported=include_imported,
+            )
+
+        return _railroad_model
 
     def document_formatting_handler(
         self,
