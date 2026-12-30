@@ -354,6 +354,14 @@ def _filter_chars(chars: list[str], pred: Any) -> list[str]:
     return [c for c in chars if pred(c)]
 
 
+def _is_ascii_lower(ch: str) -> bool:
+    return "a" <= ch <= "z"
+
+
+def _is_ascii_lower_or_digit_underscore(ch: str) -> bool:
+    return "a" <= ch <= "z" or "0" <= ch <= "9" or ch == "_"
+
+
 def _is_lower_or_digit_underscore(ch: str) -> bool:
     return ch.islower() or ch.isdigit() or ch == "_"
 
@@ -371,9 +379,20 @@ def _readable_char_pool(syms: list[str], first_alnum: bool) -> list[str]:
     if not chars:
         return []
     predicates = (
-        (_is_lower_or_digit_underscore, str.isalnum, _is_ascii_printable)
+        (
+            _is_ascii_lower_or_digit_underscore,
+            _is_lower_or_digit_underscore,
+            str.isalnum,
+            _is_ascii_printable,
+        )
         if first_alnum
-        else (str.islower, _is_nonzero_digit, str.isalnum, _is_ascii_printable)
+        else (
+            _is_ascii_lower,
+            str.islower,
+            _is_nonzero_digit,
+            str.isalnum,
+            _is_ascii_printable,
+        )
     )
     for pred in predicates:
         matched = _filter_chars(chars, pred)
