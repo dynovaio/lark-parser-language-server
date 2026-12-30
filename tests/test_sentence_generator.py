@@ -512,3 +512,232 @@ def test_sentence_generator_internal_edge_cases(tmp_path: Path) -> None:
     # _parse_repeat_bounds unknown operator returns existing bounds
     assert sg._apply_repeat_operator("?", 1, 2, 3) == (0, 2)
     assert sg._apply_repeat_operator("!", 1, 2, 3) == (1, 2)
+
+
+def test_sentence_generator_quoted_and_prefixed_regex_non_empty_interior(
+    tmp_path: Path,
+) -> None:
+    grammar = r"""
+start: val
+?val: STRING | REGEX | BACKTICK
+STRING: /'(?:\\.|[^'\\\r\n])*'/
+REGEX: /r'(?:\\'|[^'\r\n])*'/
+BACKTICK: /`(?:\\.|[^`\\\r\n])+`/
+"""
+    ws, doc = _open(tmp_path, grammar, name="quoted_rx.lark")
+    res = generate_sample_sentences(
+        ws, doc, count=10, max_depth=8, seed=17, verify_parse=True
+    )
+    assert res["ok"] is True
+    assert len(res["sentences"]) == 10
+    rich = 0
+    for item in res["sentences"]:
+        assert item["valid"] is True
+        text = item["text"]
+        assert text not in {"''", "r''", "`!`", "r'rrr'"}
+        inner = text[2:-1] if text.startswith("r'") else text[1:-1]
+        if sum(ch.isalnum() for ch in inner) >= 2:
+            rich += 1
+    assert rich >= 8
+
+
+def test_sentence_generator_wrapper_leaf_parity_and_open_ident_priority(
+    tmp_path: Path,
+) -> None:
+    grammar = """
+start: atom
+?atom: NULL | REGEX | ident | num | str_lit
+ident: IDENT | soft_kw
+soft_kw: "AUTO" | "SHOW" | "SLIDE"
+num: NUMBER
+str_lit: STRING
+NULL: "NULL"
+REGEX: /r'[a-z]{2,4}'/
+IDENT: /[a-z][a-z0-9_]{1,5}/
+NUMBER: /[1-9][0-9]{0,2}/
+STRING: /'[a-z]{2,4}'/
+%ignore " "
+"""
+    ws, doc = _open(tmp_path, grammar, name="leaf_parity.lark")
+    res = generate_sample_sentences(
+        ws, doc, count=10, max_depth=3, seed=23, verify_parse=True
+    )
+    assert res["ok"] is True
+    texts = [s["text"] for s in res["sentences"]]
+    bare_only = [t for t in texts if t == "NULL" or t.startswith("r'")]
+    assert len(bare_only) < len(texts)
+
+    id_res = generate_sample_sentences(
+        ws,
+        doc,
+        start_rule="ident",
+        count=10,
+        max_depth=4,
+        seed=29,
+        verify_parse=True,
+    )
+    assert id_res["ok"] is True
+    id_texts = [s["text"] for s in id_res["sentences"]]
+    open_ids = [t for t in id_texts if t not in {"AUTO", "SHOW", "SLIDE"}]
+    assert len(open_ids) >= 6
+
+
+def test_sentence_generator_smart_join_and_lexer_coalescence_fallback(
+    tmp_path: Path,
+) -> None:
+    import lark_parser_language_server.tools.sentence_generator as sg
+
+    assert sg._smart_join_tokens([]) == ""
+    assert (
+        sg._smart_join_tokens(
+            ["fn", "(", "a", ".", "b", ",", "arr", "[", "0", "]", ")"]
+        )
+        == "fn(a.b, arr[0])"
+    )
+    assert sg._smart_join_tokens(["WHERE", ".5"]) == "WHERE .5"
+    assert sg._smart_join_tokens(["IN", "(", "1", ",", "2", ")"]) == "IN (1, 2)"
+    assert sg._smart_join_tokens(['"key"', ":", "1"]) == '"key": 1'
+    assert sg._smart_join_tokens(["$", "macro", "(", "x", ")"]) == "$macro(x)"
+    assert sg._smart_join_tokens(["obj", ".0"]) == "obj.0"
+
+    # Coalescence fallback: joining adjacent identifiers without space fails parse
+    grammar = """
+start: "a" "b"
+%ignore " "
+"""
+    ws, doc = _open(tmp_path, grammar, name="coalesce.lark")
+    verifier = sg._compile_verifier(ws, doc, "start")
+    opts = {
+        "separator": " ",
+        "start": "start",
+        "verify_parse": True,
+        "use_smart_join": True,
+    }
+    text, valid, _ = sg._join_and_verify(["fn", "(", "a", ")"], opts, verifier)
+    assert valid is False
+    assert text == "fn(a)"
+
+    # When smart join fails and raw join succeeds, raw join is selected
+    fallback_grammar = """
+start: WORD "(" ")"
+WORD: /[a-z]+/
+%ignore " "
+"""
+    ws2, doc2 = _open(tmp_path, fallback_grammar, name="smart_ok.lark")
+    v2 = sg._compile_verifier(ws2, doc2, "start")
+    text2, valid2, _ = sg._join_and_verify(["fn", "(", ")"], opts, v2)
+    assert valid2 is True
+    assert text2 == "fn()"
+
+    # Force fallback via monkeypatched verifier that rejects smart text only
+    def _reject_smart(_v, candidate: str, _s: str):
+        return (candidate == "fn ( )"), None
+
+    orig_verify = sg._verify_text
+    try:
+        sg._verify_text = _reject_smart
+        text3, valid3, _ = sg._join_and_verify(["fn", "(", ")"], opts, v2)
+    finally:
+        sg._verify_text = orig_verify
+    assert valid3 is True
+    assert text3 == "fn ( )"
+
+
+def test_sentence_generator_subcritical_precedence_conciseness(
+    tmp_path: Path,
+) -> None:
+    import statistics
+
+    grammar = """
+start: stmt
+stmt: show_stmt | del_stmt | sel_stmt
+show_stmt: "SHOW" "ALL"
+del_stmt: "DELETE" IDENT
+sel_stmt: "SELECT" expr
+?expr: or_expr
+or_expr: and_expr | or_expr "OR" and_expr
+and_expr: not_expr | and_expr "AND" not_expr
+not_expr: "NOT" not_expr | cmp_expr
+cmp_expr: add_expr | add_expr ("=" | "!=" | "<" | "<=" | ">" | ">=" | "LIKE" | "IN" | "IS") add_expr
+add_expr: mul_expr | add_expr ("+" | "-") mul_expr
+mul_expr: pow_expr | mul_expr ("*" | "/") pow_expr
+pow_expr: unary_expr | unary_expr "^" pow_expr
+unary_expr: "+" unary_expr | "-" unary_expr | primary
+primary: IDENT | NUMBER | "(" expr ")"
+IDENT: /[a-z][a-z0-9_]{1,5}/
+NUMBER: /[1-9][0-9]{0,2}/
+%ignore " "
+"""
+    ws, doc = _open(tmp_path, grammar, name="subcrit.lark")
+    res = generate_sample_sentences(
+        ws, doc, count=10, max_depth=15, seed=31, verify_parse=True
+    )
+    assert res["ok"] is True
+    assert len(res["sentences"]) == 10
+    assert all(s["valid"] is True for s in res["sentences"])
+    token_counts = [s["tokenCount"] for s in res["sentences"]]
+    assert statistics.median(token_counts) <= 18
+    prefixes = {s["text"].split()[0] for s in res["sentences"]}
+    assert len(prefixes) >= 2
+
+
+def test_sentence_generator_fsm_finish_and_tier_helpers() -> None:
+    import random
+    from types import SimpleNamespace
+
+    import interegular
+
+    import lark_parser_language_server.tools.sentence_generator as sg
+
+    rng = random.Random(3)  # noqa: S311
+    fsm = interegular.parse_pattern(r"abc").to_fsm()
+    dist = sg._fsm_dist_to_final(fsm)
+    ctx = sg._FsmWalkCtx(fsm, sg._fsm_inverse_symbols(fsm), dist, rng)
+    assert sg._finish_fsm_path(ctx, fsm.initial, []) == "abc"
+
+    # Unreachable state returns None
+    dead_ctx = sg._FsmWalkCtx(fsm, sg._fsm_inverse_symbols(fsm), {}, rng)
+    assert sg._finish_fsm_path(dead_ctx, fsm.initial, []) is None
+    dead_fsm = interegular.fsm.FSM(
+        alphabet=fsm.alphabet, states={0}, initial=0, finals=set(), map={}
+    )
+    assert sg._walk_fsm(dead_fsm, rng) is None
+
+    # No symbol map transition returns None
+    empty_sym_ctx = sg._FsmWalkCtx(fsm, {}, dist, rng)
+    assert sg._finish_fsm_path(empty_sym_ctx, fsm.initial, []) is None
+
+    # _atom_touches_active on Maybe and TemplateUsage
+    active = {"expr": 1}
+    tpl = SimpleNamespace(rule="expr", arguments=[])
+    assert (
+        sg._atom_touches_active(
+            SimpleNamespace(
+                expansions=[SimpleNamespace(expressions=[SimpleNamespace(atom=tpl)])]
+            ),
+            active,
+            None,
+        )
+        is False
+    )
+    # Directly test with real Ast node types
+    fake_maybe = sg.Maybe.__new__(sg.Maybe)
+    fake_maybe.expansions = []
+    assert sg._atom_touches_active(fake_maybe, active, None) is False
+    fake_tpl = sg.TemplateUsage.__new__(sg.TemplateUsage)
+    fake_tpl.rule = sg.Token("RULE", "expr")
+    fake_tpl.arguments = []
+    assert sg._atom_touches_active(fake_tpl, active, None) is True
+
+    # _visit_increment on AstRange and multi-expr expansion
+    model = sg._GrammarModel()
+    fake_range = sg.AstRange.__new__(sg.AstRange)
+    fake_expr = sg.Expr.__new__(sg.Expr)
+    fake_expr.atom = fake_range
+    fake_expr.operators = []
+    fake_exp = sg.Expansion.__new__(sg.Expansion)
+    fake_exp.expressions = [fake_expr]
+    assert sg._visit_increment(model, fake_exp) == 0.2
+    fake_exp2 = sg.Expansion.__new__(sg.Expansion)
+    fake_exp2.expressions = [fake_expr, fake_expr]
+    assert sg._visit_increment(model, fake_exp2) == 1.0
