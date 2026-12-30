@@ -226,6 +226,13 @@
   * Semantic analysis
   * Formatting
 
+## v0.9.2 (2026-12-30)
+
+### Bug Fixes
+
+- **sentences**: prefer ASCII lowercase and alnum before general Unicode
+- **sentences**: improve lexical sampling, subcritical selection, and token joining
+
 ## v0.9.1 (2026-12-30)
 
 ### Bug Fixes
