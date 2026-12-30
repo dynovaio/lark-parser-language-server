@@ -311,3 +311,129 @@ bad_re: /([a-z]+)/
     )
     assert res["ok"] is True
     assert len(res["sentences"]) <= 1
+
+
+def test_sentence_generator_deep_precedence_and_subqueries(tmp_path: Path) -> None:
+    import time
+
+    grammar = """
+// lark-lint: parser=lalr, start=start|query_main|evaluable
+?start: query_main?
+query_main: query_show | query_select
+query_show: "SHOW" "EVENTS"
+query_select: "SELECT" evaluable ("FROM" IDENT)?
+?evaluable: or_expr
+or_expr: and_expr | or_expr "OR" and_expr
+and_expr: not_expr | and_expr "AND" not_expr
+not_expr: "NOT" not_expr | cmp_expr
+cmp_expr: add_expr | add_expr "=" add_expr
+add_expr: mul_expr | add_expr "+" mul_expr
+mul_expr: pow_expr | mul_expr "*" pow_expr
+pow_expr: unary_expr | unary_expr "^" pow_expr
+unary_expr: "+" unary_expr | "-" unary_expr | primary_expr
+primary_expr: "(" query_select ")" | "(" or_expr ")" | IDENT | NUMBER
+IDENT: /[a-z][a-z0-9_]{0,5}/
+NUMBER: /[0-9]{1,4}/
+%ignore " "
+"""
+    ws, doc = _open(tmp_path, grammar, name="deep_prec.lark")
+    t0 = time.perf_counter()
+    res = generate_sample_sentences(
+        ws, doc, count=8, max_depth=15, seed=13, verify_parse=True
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 1.5
+    assert res["ok"] is True
+    assert res["startRule"] == "start"
+    assert len(res["sentences"]) == 8
+    assert all(s["valid"] is True for s in res["sentences"])
+    assert len(res["availableStartRules"]) >= 12
+    assert "or_expr" in res["availableStartRules"]
+    assert "unary_expr" in res["availableStartRules"]
+
+    for sub in ("or_expr", "unary_expr"):
+        sub_res = generate_sample_sentences(
+            ws, doc, start_rule=sub, count=8, max_depth=15, seed=19, verify_parse=True
+        )
+        assert sub_res["ok"] is True
+        assert sub_res["startRule"] == sub
+        assert len(sub_res["sentences"]) == 8
+        assert all(s["valid"] is True for s in sub_res["sentences"])
+
+
+def test_sentence_generator_unproductive_cycle_terminates_cleanly(
+    tmp_path: Path,
+) -> None:
+    grammar = """
+start: loop
+loop: loop "x"
+"""
+    ws, doc = _open(tmp_path, grammar, name="unprod.lark")
+    res = generate_sample_sentences(ws, doc, count=3, max_depth=10, seed=5)
+    assert res["ok"] is True
+    assert res["availableStartRules"] == ["start", "loop"]
+    assert any("unproductive" in w.lower() for w in res["warnings"])
+
+
+def test_sentence_generator_self_recursive_inline_group_at_max_depth(
+    tmp_path: Path,
+) -> None:
+    grammar = """
+start: expr
+expr: ( "(" expr ")" | "x" )+
+"""
+    ws, doc = _open(tmp_path, grammar, name="inline_rec.lark")
+    res = generate_sample_sentences(
+        ws, doc, count=3, max_depth=1, seed=7, verify_parse=True
+    )
+    assert res["ok"] is True
+    assert res["sentences"]
+    assert all(s["valid"] is True for s in res["sentences"])
+
+
+def test_sentence_generator_recursion_error_guard(tmp_path: Path, monkeypatch) -> None:
+    import lark_parser_language_server.tools.sentence_generator as sg
+
+    grammar = """
+start: "a" | "b"
+"""
+    ws, doc = _open(tmp_path, grammar, name="rec_err.lark")
+
+    def _boom(*_args, **_kwargs):
+        raise RecursionError("simulated depth overflow")
+
+    monkeypatch.setattr(sg, "_collect_sentences", _boom)
+    res = generate_sample_sentences(ws, doc, count=2, seed=1)
+    assert res["ok"] is False
+    assert "recursion" in res["error"].lower()
+    assert res["availableStartRules"] == ["start"]
+
+
+def test_sentence_generator_template_cost_bounds_and_imported_start(
+    tmp_path: Path,
+) -> None:
+    # Imported rule passed as start_rule is appended to availableStartRules
+    base = tmp_path / "base_rules.lark"
+    base.write_text('imported_entry: "ok"\n', encoding="utf-8")
+    src = """
+%import .base_rules.imported_entry
+start: imported_entry
+"""
+    ws, doc = _open(tmp_path, src, name="imp_start.lark")
+    res = generate_sample_sentences(
+        ws, doc, start_rule="imported_entry", count=2, seed=1, verify_parse=False
+    )
+    assert res["ok"] is True
+    assert "imported_entry" in res["availableStartRules"]
+
+    # Recursive and unknown template cost guards terminate without hanging
+    tpl_src = """
+start: "ok" | bad_tpl{"x"} | unknown_tpl{"y"}
+bad_tpl{x}: bad_tpl{bad_tpl{x}}
+"""
+    ws2, doc2 = _open(tmp_path, tpl_src, name="tpl_cost.lark")
+    res2 = generate_sample_sentences(
+        ws2, doc2, count=2, max_depth=3, seed=3, verify_parse=False
+    )
+    assert res2["ok"] is True
+    assert any(s["text"] == "ok" for s in res2["sentences"])
