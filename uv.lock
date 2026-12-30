@@ -1216,15 +1216,15 @@ wheels = [
 
 [[package]]
 name = "lark-parser-formatter"
-version = "0.4.0"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "lark" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/88/45/2f816ed473803fb33b329fcab98f0be1cf1ff4d2b2f0324ce3a68223e491/lark_parser_formatter-0.4.0.tar.gz", hash = "sha256:4dcf67c084d1cd268731225b11288e51c51743899a6df3a39f22c638560e0a9d", size = 43484, upload-time = "2026-12-26T22:04:42.006Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/85/3c1aab29a36630d6c996e796ef83ceb333973b67e69cac74a7e7dc842948/lark_parser_formatter-0.4.1.tar.gz", hash = "sha256:7c3a690ba88613f119e2e556a0bf9379a377666d0282fbb43db772f01b24ec29", size = 43963, upload-time = "2026-12-29T19:42:06.848Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/00/f7acdb87ffd821c093bbbc624dd9e203eb6d76481ae8fcebd26815a2da1c/lark_parser_formatter-0.4.0-py3-none-any.whl", hash = "sha256:d932bfe88c1b6ee3ff4fe314e341494d7990e99eb54febcdc83c1adb1bb0d152", size = 40798, upload-time = "2026-12-26T22:04:40.807Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/e9/b746817242fb8f7fc7a59815505ee3f3f3550db6e822d06ed7e6787fc754/lark_parser_formatter-0.4.1-py3-none-any.whl", hash = "sha256:b13aff00ee2eabd1179e8ffecd0160a5b92147a6db2bea1128158589a7f366ee", size = 41249, upload-time = "2026-12-29T19:42:05.723Z" },
 ]
 
 [[package]]
@@ -1264,7 +1264,7 @@ dev = [
 requires-dist = [
     { name = "interegular", specifier = ">=0.3.3,<0.4.0" },
     { name = "lark", specifier = ">=1.1.0,<2.0.0" },
-    { name = "lark-parser-formatter", specifier = ">=0.4.0,<0.5.0" },
+    { name = "lark-parser-formatter", specifier = ">=0.4.1,<0.5.0" },
     { name = "pygls", specifier = ">=1.3.1,<2.0.0" },
 ]
 
