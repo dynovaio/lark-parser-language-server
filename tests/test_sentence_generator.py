@@ -681,9 +681,8 @@ NUMBER: /[1-9][0-9]{0,2}/
     assert len(prefixes) >= 2
 
 
-def test_sentence_generator_fsm_finish_and_tier_helpers() -> None:
+def test_sentence_generator_fsm_finish_and_tier_helpers(tmp_path: Path) -> None:
     import random
-    from types import SimpleNamespace
 
     import interegular
 
@@ -707,37 +706,32 @@ def test_sentence_generator_fsm_finish_and_tier_helpers() -> None:
     empty_sym_ctx = sg._FsmWalkCtx(fsm, {}, dist, rng)
     assert sg._finish_fsm_path(empty_sym_ctx, fsm.initial, []) is None
 
-    # _atom_touches_active on Maybe and TemplateUsage
-    active = {"expr": 1}
-    tpl = SimpleNamespace(rule="expr", arguments=[])
-    assert (
-        sg._atom_touches_active(
-            SimpleNamespace(
-                expansions=[SimpleNamespace(expressions=[SimpleNamespace(atom=tpl)])]
-            ),
-            active,
-            None,
-        )
-        is False
-    )
-    # Directly test with real Ast node types
-    fake_maybe = sg.Maybe.__new__(sg.Maybe)
-    fake_maybe.expansions = []
-    assert sg._atom_touches_active(fake_maybe, active, None) is False
-    fake_tpl = sg.TemplateUsage.__new__(sg.TemplateUsage)
-    fake_tpl.rule = sg.Token("RULE", "expr")
-    fake_tpl.arguments = []
-    assert sg._atom_touches_active(fake_tpl, active, None) is True
+    # ASCII lowercase/alnum preferred over non-ASCII Unicode letters
+    assert sg._readable_char_pool(["é", "a", "Z"], first_alnum=False) == ["a"]
+    assert sg._readable_char_pool(["é", "ñ"], first_alnum=False) == ["é", "ñ"]
+    assert sg._readable_char_pool(["é", "a", "5", "_"], first_alnum=True) == [
+        "a",
+        "5",
+        "_",
+    ]
 
-    # _visit_increment on AstRange and multi-expr expansion
+    # Parse real AST nodes for _atom_touches_active and _visit_increment
+    _, doc = _open(
+        tmp_path,
+        'start: ["a"] expr{"b"}\nrng: "a".."z"\nexpr{x}: x\n',
+        name="ast_helpers.lark",
+    )
+    ast = doc._effective_ast()
+    assert ast is not None
+    start_exp = ast.statements[0].expansions[0]
+    maybe_node = start_exp.expressions[0].atom
+    tpl_node = start_exp.expressions[1].atom
+    rng_exp = ast.statements[1].expansions[0]
+
+    active = {"expr": 1}
+    assert sg._atom_touches_active(maybe_node, active, None) is False
+    assert sg._atom_touches_active(tpl_node, active, None) is True
+
     model = sg._GrammarModel()
-    fake_range = sg.AstRange.__new__(sg.AstRange)
-    fake_expr = sg.Expr.__new__(sg.Expr)
-    fake_expr.atom = fake_range
-    fake_expr.operators = []
-    fake_exp = sg.Expansion.__new__(sg.Expansion)
-    fake_exp.expressions = [fake_expr]
-    assert sg._visit_increment(model, fake_exp) == 0.2
-    fake_exp2 = sg.Expansion.__new__(sg.Expansion)
-    fake_exp2.expressions = [fake_expr, fake_expr]
-    assert sg._visit_increment(model, fake_exp2) == 1.0
+    assert sg._visit_increment(model, rng_exp) == 0.2
+    assert sg._visit_increment(model, start_exp) == 1.0
