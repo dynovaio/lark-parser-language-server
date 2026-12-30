@@ -437,3 +437,78 @@ bad_tpl{x}: bad_tpl{bad_tpl{x}}
     )
     assert res2["ok"] is True
     assert any(s["text"] == "ok" for s in res2["sentences"])
+
+
+def test_sentence_generator_internal_edge_cases(tmp_path: Path) -> None:
+    import random
+
+    import interegular
+
+    import lark_parser_language_server.tools.sentence_generator as sg
+
+    rng = random.Random(1)  # noqa: S311
+    assert sg._strip_regex_delimiters("abc") == "abc"
+    assert sg._strip_regex_delimiters("/abc") == "abc"
+    assert sg._strip_regex_delimiters("/abc/i") == "abc"
+    assert sg._pick_fsm_char(frozenset(), rng) is None
+    assert sg._unescape_literal('"hi"i') == "hi"
+    assert sg._parse_repeat_bounds([], 3) == (1, 1)
+    assert sg._parse_repeat_bounds([sg.Token("OP", "~2")], 3) == (2, 2)
+    assert sg._parse_repeat_bounds([sg.Token("OP", "~1..5")], 3) == (1, 3)
+
+    # Walk FSM with empty accepting path and non-accepting fallback
+    empty_fsm = interegular.parse_pattern("a?").to_fsm()
+    assert sg._walk_fsm(empty_fsm, random.Random(0)) is not None  # noqa: S311
+    # Sampler terminal/missing/unproductive branches
+    model = sg._GrammarModel(
+        rules={},
+        terms={"T": []},
+        declared_terms={"DECL"},
+    )
+    sampler = sg._SentenceSampler(
+        model,
+        {},
+        {
+            "rng": random.Random(1),  # noqa: S311
+            "depth": 4,
+            "repeat": 2,
+            "conv": 0.6,
+            "ascii_only": True,
+        },
+    )
+    assert sampler.sample_rule("T", 0) == ["<T>"]
+    assert sampler.sample_rule("DECL", 0) == ["<DECL>"]
+    assert sampler.sample_rule("MISSING", 0) == []
+    from types import SimpleNamespace
+
+    assert sampler._sample_range(SimpleNamespace(start='"z"', end='"a"')) == "z"
+    assert sampler._sample_token(sg.Token("OTHER", "raw"), 0, None) == ["raw"]
+    assert sampler._sample_atom(123, 0, None) == ["123"]
+    assert sg._verify_text(None, "x", "start")[0] is False
+    # Regex with empty/unsupported intersection falls back gracefully
+    assert isinstance(sg._sample_regex(r"/[a-z]{1,2}/", rng, True), str)
+    assert sg._sample_regex(r"/([a-z])\1/", rng, True) == "x"
+    # Unrecognized atom & expression cost defaults
+    cost_ctx = sg._CostContext(model=model, min_cost={}, max_repeat=2)
+    assert sg._atom_min_cost(123, cost_ctx) == sg._LEAF_COST
+    empty_exp = SimpleNamespace(
+        expressions=[SimpleNamespace(atom=sg.Token("STRING", '"a"'), operators=[])]
+    )
+    assert sg._exp_min_cost(empty_exp, cost_ctx) == sg._ZERO_COST
+    # Empty grammar start rule returns ok=False
+    ws, doc = _open(tmp_path, 'T: "a"\n', name="no_rules.lark")
+    empty_res = generate_sample_sentences(ws, doc)
+    assert empty_res["ok"] is False
+    assert empty_res["availableStartRules"] == []
+    # Whitespace ignore detection helpers
+    assert sg._expansion_ignores_ws(
+        SimpleNamespace(expressions=[SimpleNamespace(atom=sg.Token("TERMINAL", "WS"))])
+    )
+    assert sg._expansion_ignores_ws(
+        SimpleNamespace(
+            expressions=[SimpleNamespace(atom=sg.Token("REGEXP", r"/\s+/"))]
+        )
+    )
+    # _parse_repeat_bounds unknown operator returns existing bounds
+    assert sg._apply_repeat_operator("?", 1, 2, 3) == (0, 2)
+    assert sg._apply_repeat_operator("!", 1, 2, 3) == (1, 2)
