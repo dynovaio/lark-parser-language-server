@@ -217,10 +217,23 @@ def _collect_grammar_model(closure_docs: list[LarkDocument]) -> _GrammarModel:
     return model
 
 
+def _record_definition(
+    store: dict[str, list[Expansion]],
+    name: str,
+    expansions: list[Expansion],
+    *,
+    is_override: bool,
+    is_extend: bool,
+) -> None:
+    if is_override or name not in store:
+        store[name] = list(expansions)
+    elif is_extend:
+        store[name].extend(expansions)
+
+
 def _ingest_statement(model: _GrammarModel, stmt: Any) -> None:
     if isinstance(stmt, Declare):
-        for sym in stmt.symbols:
-            model.declared_terms.add(str(sym))
+        model.declared_terms.update(str(sym) for sym in stmt.symbols)
         return
     if isinstance(stmt, Ignore):
         if any(_expansion_ignores_ws(e) for e in stmt.expansions):
@@ -232,16 +245,21 @@ def _ingest_statement(model: _GrammarModel, stmt: Any) -> None:
     if isinstance(target, Rule):
         name = str(target.name)
         model.rule_params[name] = [str(p) for p in target.parameters]
-        if is_override or name not in model.rules:
-            model.rules[name] = list(target.expansions)
-        elif is_extend:
-            model.rules[name].extend(target.expansions)
+        _record_definition(
+            model.rules,
+            name,
+            target.expansions,
+            is_override=is_override,
+            is_extend=is_extend,
+        )
     elif isinstance(target, Term):
-        name = str(target.name)
-        if is_override or name not in model.terms:
-            model.terms[name] = list(target.expansions)
-        elif is_extend:
-            model.terms[name].extend(target.expansions)
+        _record_definition(
+            model.terms,
+            str(target.name),
+            target.expansions,
+            is_override=is_override,
+            is_extend=is_extend,
+        )
 
 
 def _unescape_literal(raw: str) -> str:
@@ -282,6 +300,31 @@ def _fsm_inverse_symbols(fsm: interegular.FSM) -> dict[Any, list[str]]:
     return key_to_symbols
 
 
+def _fsm_candidates(
+    fsm: interegular.FSM,
+    state: Any,
+    key_to_symbols: dict[Any, list[str]],
+) -> list[tuple[Any, list[str]]]:
+    transitions = fsm.map.get(state, {})
+    return [
+        (target, key_to_symbols[key])
+        for key, target in transitions.items()
+        if key in key_to_symbols
+    ]
+
+
+def _choose_fsm_step(
+    candidates: list[tuple[Any, list[str]]],
+    finals: set[Any] | frozenset[Any],
+    has_chars: bool,
+    rng: random.Random,
+) -> tuple[Any, list[str]]:
+    final_cands = [(t, s) for t, s in candidates if t in finals]
+    if final_cands and has_chars and rng.random() < 0.7:
+        return rng.choice(final_cands)
+    return rng.choice(candidates)
+
+
 def _walk_fsm(
     fsm: interegular.FSM,
     rng: random.Random,
@@ -295,20 +338,10 @@ def _walk_fsm(
     key_to_symbols = _fsm_inverse_symbols(fsm)
 
     for _ in range(max_len):
-        transitions = fsm.map.get(current, {})
-        candidates = [
-            (target, key_to_symbols[key])
-            for key, target in transitions.items()
-            if key in key_to_symbols
-        ]
+        candidates = _fsm_candidates(fsm, current, key_to_symbols)
         if not candidates:
             break
-        final_cands = [(t, s) for t, s in candidates if t in fsm.finals]
-        target, syms = (
-            rng.choice(final_cands)
-            if (final_cands and chars and rng.random() < 0.7)
-            else rng.choice(candidates)
-        )
+        target, syms = _choose_fsm_step(candidates, fsm.finals, bool(chars), rng)
         picked = _pick_fsm_char(frozenset(syms), rng)
         if picked is None:
             break
@@ -343,6 +376,23 @@ def _sample_regex(raw_regex: str, rng: random.Random, ascii_only: bool) -> str:
     return sampled if sampled is not None else "x"
 
 
+def _apply_repeat_operator(
+    text: str, lo: int, hi: int, max_repeat: int
+) -> tuple[int, int]:
+    if text == "?":
+        return 0, hi
+    if text == "*":
+        return 0, max_repeat
+    if text == "+":
+        return lo, max_repeat
+    match = _TILDE_RANGE_RE.fullmatch(text)
+    if match:
+        new_lo = int(match.group(1))
+        new_hi = int(match.group(2)) if match.group(2) is not None else new_lo
+        return new_lo, min(new_hi, max(new_lo, max_repeat))
+    return lo, hi
+
+
 def _parse_repeat_bounds(
     operators: list[Token] | None, max_repeat: int
 ) -> tuple[int, int]:
@@ -356,19 +406,7 @@ def _parse_repeat_bounds(
             return nums[0], min(nums[1], max(nums[0], max_repeat))
     lo, hi = 1, 1
     for op in operators:
-        text = str(op).strip()
-        if text == "?":
-            lo = 0
-        elif text == "*":
-            lo, hi = 0, max_repeat
-        elif text == "+":
-            hi = max_repeat
-        else:
-            match = _TILDE_RANGE_RE.fullmatch(text)
-            if match:
-                lo = int(match.group(1))
-                hi = int(match.group(2)) if match.group(2) is not None else lo
-                hi = min(hi, max(lo, max_repeat))
+        lo, hi = _apply_repeat_operator(str(op).strip(), lo, hi, max_repeat)
     return lo, max(lo, hi)
 
 
@@ -724,25 +762,94 @@ def _resolve_start_rules(
     return available_starts, eff_start
 
 
-def _error_sentences_response(
+def _declared_warnings(model: _GrammarModel) -> list[str]:
+    if not model.declared_terms:
+        return []
+    names = ", ".join(sorted(model.declared_terms))
+    return [f"Grammar declares external terminal(s) without lexical body: {names}."]
+
+
+def _build_sentences_response(
     uri: str,
-    error: str,
     eff_start: str | None,
     available_starts: list[str],
     meta: dict[str, Any],
+    sentences: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
         "uri": uri,
-        "ok": False,
-        "error": error,
+        "ok": meta.get("ok", True),
+        "error": meta.get("error"),
         "startRule": eff_start,
         "availableStartRules": available_starts,
         "seed": meta["seed"],
         "separator": meta["separator"],
         "hasDeclaredTerminals": meta["has_declared"],
         "warnings": meta["warnings"],
-        "sentences": [],
+        "sentences": sentences,
     }
+
+
+def _append_post_warnings(
+    warnings: list[str],
+    unproductive: set[str],
+    found_count: int,
+    requested_count: int,
+) -> None:
+    if unproductive:
+        names = ", ".join(sorted(unproductive))
+        warnings.append(
+            f"Unproductive recursive rule(s) with no finite derivation: {names}."
+        )
+    if found_count < requested_count:
+        warnings.append(
+            f"Generated {found_count} unique sentence(s) out of "
+            f"{requested_count} requested."
+        )
+
+
+def _run_sentence_generation(
+    workspace_index: WorkspaceIndex,
+    doc: LarkDocument,
+    eff_start: str,
+    available_starts: list[str],
+    opts: dict[str, Any],
+) -> dict[str, Any]:
+    model = _collect_grammar_model(_compute_closure_docs(workspace_index, doc))
+    if eff_start not in available_starts and eff_start in model.rules:
+        available_starts.append(eff_start)
+    sep = (
+        opts["join_with"]
+        if opts["join_with"] is not None
+        else (" " if model.ignores_whitespace else "")
+    )
+    has_decl = bool(model.declared_terms)
+    warnings = _declared_warnings(model)
+    meta: dict[str, Any] = {
+        "seed": opts["seed"],
+        "separator": sep,
+        "has_declared": has_decl,
+        "warnings": warnings,
+    }
+    verifier = (
+        _compile_verifier(workspace_index, doc, eff_start)
+        if opts["verify_parse"]
+        else None
+    )
+    run_opts = {**opts, "start": eff_start, "separator": sep, "has_declared": has_decl}
+    min_cost = _compute_min_costs(model, int(opts["repeat"]))
+    try:
+        sentences, unproductive = _collect_sentences(
+            model, min_cost, run_opts, verifier
+        )
+    except RecursionError:
+        meta["ok"] = False
+        meta["error"] = "Maximum recursion depth exceeded while sampling grammar."
+        return _build_sentences_response(doc.uri, eff_start, available_starts, meta, [])
+    _append_post_warnings(warnings, unproductive, len(sentences), int(opts["count"]))
+    return _build_sentences_response(
+        doc.uri, eff_start, available_starts, meta, sentences
+    )
 
 
 def generate_sample_sentences(
@@ -766,85 +873,27 @@ def generate_sample_sentences(
     )
     available_starts, eff_start = _resolve_start_rules(workspace_index, doc, start_rule)
     if eff_start is None:
-        return _error_sentences_response(
-            doc.uri,
-            "No start rule found in grammar.",
-            None,
-            available_starts,
-            {
-                "seed": seed,
-                "separator": join_with or "",
-                "has_declared": False,
-                "warnings": [],
-            },
-        )
-    model = _collect_grammar_model(_compute_closure_docs(workspace_index, doc))
-    if eff_start not in available_starts and eff_start in model.rules:
-        available_starts.append(eff_start)
-    sep = (
-        join_with
-        if join_with is not None
-        else (" " if model.ignores_whitespace else "")
-    )
-    has_decl = bool(model.declared_terms)
-    warnings = (
-        [
-            "Grammar declares external terminal(s) without lexical body: "
-            f"{', '.join(sorted(model.declared_terms))}."
-        ]
-        if has_decl
-        else []
-    )
-    verifier = (
-        _compile_verifier(workspace_index, doc, eff_start) if verify_parse else None
-    )
-    min_cost = _compute_min_costs(model, eff_repeat)
+        meta = {
+            "ok": False,
+            "error": "No start rule found in grammar.",
+            "seed": seed,
+            "separator": join_with or "",
+            "has_declared": False,
+            "warnings": [],
+        }
+        return _build_sentences_response(doc.uri, None, available_starts, meta, [])
     opts = {
         "count": eff_count,
-        "start": eff_start,
         "depth": eff_depth,
         "repeat": eff_repeat,
         "conv": eff_conv,
-        "separator": sep,
+        "seed": seed,
+        "join_with": join_with,
         "rng": random.Random(seed),  # noqa: S311
         "ascii_only": ascii_only,
         "verify_parse": verify_parse,
         "include_invalid": include_invalid,
-        "has_declared": has_decl,
     }
-    try:
-        sentences, unproductive = _collect_sentences(model, min_cost, opts, verifier)
-    except RecursionError:
-        return _error_sentences_response(
-            doc.uri,
-            "Maximum recursion depth exceeded while sampling grammar.",
-            eff_start,
-            available_starts,
-            {
-                "seed": seed,
-                "separator": sep,
-                "has_declared": has_decl,
-                "warnings": warnings,
-            },
-        )
-    if unproductive:
-        names = ", ".join(sorted(unproductive))
-        warnings.append(
-            f"Unproductive recursive rule(s) with no finite derivation: {names}."
-        )
-    if len(sentences) < eff_count:
-        warnings.append(
-            f"Generated {len(sentences)} unique sentence(s) out of {eff_count} requested."
-        )
-    return {
-        "uri": doc.uri,
-        "ok": True,
-        "error": None,
-        "startRule": eff_start,
-        "availableStartRules": available_starts,
-        "seed": seed,
-        "separator": sep,
-        "hasDeclaredTerminals": has_decl,
-        "warnings": warnings,
-        "sentences": sentences,
-    }
+    return _run_sentence_generation(
+        workspace_index, doc, eff_start, available_starts, opts
+    )
