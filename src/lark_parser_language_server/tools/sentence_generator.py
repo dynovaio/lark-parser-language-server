@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -71,7 +72,7 @@ _MAX_TEMPLATE_COST_DEPTH = 8
 _CostTuple = tuple[float, float]
 _INF_COST: _CostTuple = (math.inf, math.inf)
 _ZERO_COST: _CostTuple = (0.0, 0.0)
-_LEAF_COST: _CostTuple = (0.0, 1.0)
+_LEAF_COST: _CostTuple = (1.0, 0.0)
 
 
 @dataclass
@@ -112,7 +113,7 @@ def _template_min_cost(
     )
     if not math.isfinite(best[0]):
         return _INF_COST
-    return (1.0 + best[0], best[1])
+    return (best[0], 1.0 + best[1])
 
 
 def _atom_min_cost(
@@ -157,12 +158,12 @@ def _exp_min_cost(
         lo, _ = _parse_repeat_bounds(expr.operators, ctx.max_repeat)
         if lo == 0:
             continue
-        atom_d, atom_t = _atom_min_cost(expr.atom, ctx, bindings, tpl_depth)
-        if not math.isfinite(atom_d):
+        atom_t, atom_d = _atom_min_cost(expr.atom, ctx, bindings, tpl_depth)
+        if not math.isfinite(atom_t):
             return _INF_COST
-        d_max = max(d_max, atom_d)
         t_sum += lo * atom_t
-    return (d_max, t_sum)
+        d_max = max(d_max, atom_d)
+    return (t_sum, d_max)
 
 
 def _compute_min_costs(model: _GrammarModel, max_repeat: int) -> dict[str, _CostTuple]:
@@ -179,13 +180,49 @@ def _compute_min_costs(model: _GrammarModel, max_repeat: int) -> dict[str, _Cost
             )
             if not math.isfinite(best[0]):
                 continue
-            cand = (1.0 + best[0], best[1])
+            cand = (best[0], 1.0 + best[1])
             if cand < min_cost[r]:
                 min_cost[r] = cand
                 changed = True
         if not changed:
             break
     return min_cost
+
+
+def _atom_touches_active(
+    atom: Any,
+    active_counts: dict[str, int],
+    bindings: dict[str, Any] | None,
+) -> bool:
+    if isinstance(atom, Maybe):
+        return any(
+            _exp_touches_active(e, active_counts, bindings) for e in atom.expansions
+        )
+    if isinstance(atom, list):
+        return any(_exp_touches_active(e, active_counts, bindings) for e in atom)
+    if isinstance(atom, TemplateUsage):
+        return active_counts.get(str(atom.rule), 0) > 0 or any(
+            _atom_touches_active(arg, active_counts, bindings) for arg in atom.arguments
+        )
+    if isinstance(atom, Token):
+        val = str(atom)
+        if bindings and val in bindings:
+            return _atom_touches_active(bindings[val], active_counts, bindings)
+        if atom.type == "RULE":
+            return active_counts.get(val, 0) > 0
+    return False
+
+
+def _exp_touches_active(
+    exp: Expansion,
+    active_counts: dict[str, int],
+    bindings: dict[str, Any] | None = None,
+) -> bool:
+    return any(
+        isinstance(expr, Expr)
+        and _atom_touches_active(expr.atom, active_counts, bindings)
+        for expr in exp.expressions
+    )
 
 
 def _expansion_ignores_ws(exp: Expansion) -> bool:
@@ -283,13 +320,95 @@ def _strip_regex_delimiters(raw: str) -> str:
     return raw[1:end]
 
 
-def _pick_fsm_char(symbol_set: frozenset[Any], rng: random.Random) -> str | None:
-    chars = [c for c in symbol_set if isinstance(c, str) and len(c) == 1]
+def _term_has_regex(alts: list[Expansion]) -> bool:
+    for exp in alts:
+        for expr in exp.expressions:
+            if not isinstance(expr, Expr):
+                continue
+            atom = expr.atom
+            if isinstance(atom, AstRange):
+                return True
+            if isinstance(atom, Token) and atom.type == "REGEXP":
+                return True
+    return False
+
+
+def _visit_increment(model: _GrammarModel, exp: Expansion) -> float:
+    exprs = [e for e in exp.expressions if isinstance(e, Expr)]
+    if len(exprs) != 1:
+        return 1.0
+    atom = exprs[0].atom
+    if isinstance(atom, AstRange):
+        return 0.2
+    if isinstance(atom, Token):
+        if atom.type == "REGEXP":
+            return 0.2
+        if atom.type == "TERMINAL":
+            alts = model.terms.get(str(atom))
+            if alts and _term_has_regex(alts):
+                return 0.2
+    return 1.0
+
+
+def _filter_chars(chars: list[str], pred: Any) -> list[str]:
+    return [c for c in chars if pred(c)]
+
+
+def _is_lower_or_digit_underscore(ch: str) -> bool:
+    return ch.islower() or ch.isdigit() or ch == "_"
+
+
+def _is_nonzero_digit(ch: str) -> bool:
+    return "1" <= ch <= "9"
+
+
+def _is_ascii_printable(ch: str) -> bool:
+    return ch != "\\" and 0x20 <= ord(ch) <= 0x7E
+
+
+def _readable_char_pool(syms: list[str], first_alnum: bool) -> list[str]:
+    chars = [c for c in syms if isinstance(c, str) and len(c) == 1]
     if not chars:
+        return []
+    predicates = (
+        (_is_lower_or_digit_underscore, str.isalnum, _is_ascii_printable)
+        if first_alnum
+        else (str.islower, _is_nonzero_digit, str.isalnum, _is_ascii_printable)
+    )
+    for pred in predicates:
+        matched = _filter_chars(chars, pred)
+        if matched:
+            return matched
+    return chars
+
+
+def _pick_fsm_char(
+    symbol_set: frozenset[Any],
+    rng: random.Random,
+    *,
+    first_alnum: bool = False,
+) -> str | None:
+    pool = _readable_char_pool(list(symbol_set), first_alnum)
+    if not pool:
         return None
-    preferred = [c for c in chars if c.isalnum() or c == "_"]
-    pool = preferred if preferred else chars
     return rng.choice(sorted(pool))
+
+
+def _fsm_dist_to_final(fsm: interegular.FSM) -> dict[Any, int]:
+    reverse: dict[Any, list[Any]] = {}
+    for src, transitions in fsm.map.items():
+        for dst in transitions.values():
+            reverse.setdefault(dst, []).append(src)
+    dist: dict[Any, int] = dict.fromkeys(fsm.finals, 0)
+    queue: deque[Any] = deque(fsm.finals)
+    while queue:
+        node = queue.popleft()
+        next_d = dist[node] + 1
+        for prev in reverse.get(node, ()):
+            if prev not in dist:
+                dist[prev] = next_d
+                queue.append(prev)
+    return dist
 
 
 def _fsm_inverse_symbols(fsm: interegular.FSM) -> dict[Any, list[str]]:
@@ -300,29 +419,102 @@ def _fsm_inverse_symbols(fsm: interegular.FSM) -> dict[Any, list[str]]:
     return key_to_symbols
 
 
-def _fsm_candidates(
-    fsm: interegular.FSM,
+@dataclass
+class _FsmWalkCtx:
+    fsm: interegular.FSM
+    key_to_symbols: dict[Any, list[str]]
+    dist: dict[Any, int]
+    rng: random.Random
+
+
+def _fsm_viable_steps(
+    ctx: _FsmWalkCtx,
     state: Any,
-    key_to_symbols: dict[Any, list[str]],
-) -> list[tuple[Any, list[str]]]:
-    transitions = fsm.map.get(state, {})
-    return [
-        (target, key_to_symbols[key])
-        for key, target in transitions.items()
-        if key in key_to_symbols
-    ]
+    rem: int,
+) -> list[tuple[Any, list[str], int]]:
+    out: list[tuple[Any, list[str], int]] = []
+    for key, target in ctx.fsm.map.get(state, {}).items():
+        if key not in ctx.key_to_symbols or target not in ctx.dist:
+            continue
+        if ctx.dist[target] <= rem:
+            syms = ctx.key_to_symbols[key]
+            out.append((target, syms, max(1, len(syms))))
+    return out
 
 
 def _choose_fsm_step(
-    candidates: list[tuple[Any, list[str]]],
+    candidates: list[tuple[Any, list[str], int]],
     finals: set[Any] | frozenset[Any],
-    has_chars: bool,
+    alnum_count: int,
     rng: random.Random,
 ) -> tuple[Any, list[str]]:
-    final_cands = [(t, s) for t, s in candidates if t in finals]
-    if final_cands and has_chars and rng.random() < 0.7:
-        return rng.choice(final_cands)
-    return rng.choice(candidates)
+    first_alnum = alnum_count > 0
+    if alnum_count < 2:
+        interior = [
+            c
+            for c in candidates
+            if c[0] not in finals and any(ch.isalnum() for ch in c[1])
+        ]
+        if interior:
+            candidates = interior
+    weights = [
+        max(1, len(_readable_char_pool(syms, first_alnum))) for _, syms, _ in candidates
+    ]
+    picked = rng.choices(candidates, weights=weights, k=1)[0]
+    return picked[0], picked[1]
+
+
+def _finish_fsm_path(
+    ctx: _FsmWalkCtx,
+    state: Any,
+    chars: list[str],
+) -> str | None:
+    current = state
+    while current not in ctx.fsm.finals:
+        cur_d = ctx.dist.get(current)
+        if cur_d is None:
+            return None
+        next_step = None
+        for key, target in ctx.fsm.map.get(current, {}).items():
+            if key in ctx.key_to_symbols and ctx.dist.get(target, cur_d + 1) < cur_d:
+                next_step = (target, ctx.key_to_symbols[key])
+                break
+        if next_step is None:
+            return None
+        picked = _pick_fsm_char(
+            frozenset(next_step[1]),
+            ctx.rng,
+            first_alnum=any(c.isalnum() for c in chars),
+        )
+        if picked is None:
+            return None
+        chars.append(picked)
+        current = next_step[0]
+    return "".join(chars)
+
+
+def _walk_fsm_loop(
+    ctx: _FsmWalkCtx,
+    budget: int,
+    target_len: int,
+) -> tuple[Any, list[str]]:
+    current = ctx.fsm.initial
+    chars: list[str] = []
+    alnum_count = 0
+    for step in range(budget):
+        cands = _fsm_viable_steps(ctx, current, budget - step - 1)
+        if not cands:
+            break
+        target, syms = _choose_fsm_step(cands, ctx.fsm.finals, alnum_count, ctx.rng)
+        picked = _pick_fsm_char(frozenset(syms), ctx.rng, first_alnum=alnum_count > 0)
+        if picked is None:
+            break
+        chars.append(picked)
+        alnum_count += int(picked.isalnum())
+        current = target
+        if current in ctx.fsm.finals and step + 1 >= target_len and alnum_count >= 2:
+            break
+    return current, chars
 
 
 def _walk_fsm(
@@ -330,29 +522,20 @@ def _walk_fsm(
     rng: random.Random,
     max_len: int = 8,
 ) -> str | None:
-    """Walk an ``interegular`` FSM toward an accepting state."""
-    current = fsm.initial
-    if current in fsm.finals and rng.random() < 0.35:
+    """Walk an ``interegular`` FSM toward an accepting state via reverse BFS."""
+    dist = _fsm_dist_to_final(fsm)
+    if fsm.initial not in dist:
+        return None
+    ctx = _FsmWalkCtx(fsm, _fsm_inverse_symbols(fsm), dist, rng)
+    initial_cands = _fsm_viable_steps(ctx, fsm.initial, max_len)
+    if dist[fsm.initial] == 0 and (not initial_cands or rng.random() < 0.15):
         return ""
-    chars: list[str] = []
-    key_to_symbols = _fsm_inverse_symbols(fsm)
-
-    for _ in range(max_len):
-        candidates = _fsm_candidates(fsm, current, key_to_symbols)
-        if not candidates:
-            break
-        target, syms = _choose_fsm_step(candidates, fsm.finals, bool(chars), rng)
-        picked = _pick_fsm_char(frozenset(syms), rng)
-        if picked is None:
-            break
-        chars.append(picked)
-        current = target
-        if current in fsm.finals and len(chars) >= 3:
-            break
+    target_len = max(dist[fsm.initial], rng.randint(3, min(6, max_len)))
+    budget = max(target_len, min(max_len, dist[fsm.initial] + 3))
+    current, chars = _walk_fsm_loop(ctx, budget, target_len)
     if current in fsm.finals:
         return "".join(chars)
-    sample = next(iter(fsm.strings()), None)
-    return "".join(sample) if sample is not None else None
+    return _finish_fsm_path(ctx, current, chars)
 
 
 def _sample_regex(raw_regex: str, rng: random.Random, ascii_only: bool) -> str:
@@ -438,7 +621,7 @@ class _SentenceSampler:
         self.convergence_factor = float(opts["conv"])
         self.ascii_only = bool(opts["ascii_only"])
         self.max_tokens = max(32, self.max_depth * 3)
-        self.visits: dict[tuple[str, int], int] = {}
+        self.visits: dict[tuple[str, int], float] = {}
         self.active_counts: dict[str, int] = {}
         self.emitted_tokens = 0
         self.max_reached_depth = 0
@@ -476,7 +659,8 @@ class _SentenceSampler:
         idx = self._choose_alternative(rule_name, alts, depth, bindings)
         if idx < 0:
             return []
-        self.visits[(rule_name, idx)] = self.visits.get((rule_name, idx), 0) + 1
+        inc = _visit_increment(self.model, alts[idx])
+        self.visits[(rule_name, idx)] = self.visits.get((rule_name, idx), 0.0) + inc
         self.active_counts[rule_name] = self.active_counts.get(rule_name, 0) + 1
         try:
             return self._sample_expansion(alts[idx], depth + 1, bindings)
@@ -492,17 +676,57 @@ class _SentenceSampler:
         rule_name: str,
         idx: int,
         cost_pair: tuple[_CostTuple, _CostTuple],
-        state: tuple[int, int],
+        state: tuple[int, float],
     ) -> float:
         cost, best_cost = cost_pair
-        depth, in_cycle = state
-        w = self.convergence_factor ** self.visits.get((rule_name, idx), 0)
-        if in_cycle > 0 and cost > best_cost:
-            w *= self.convergence_factor ** (in_cycle * 4)
-        over = depth + 1 + cost[0] - self.max_depth
+        depth, tier_min_depth = state
+        visits = min(self.visits.get((rule_name, idx), 0.0), 6.0)
+        denom = (
+            1.0
+            + 0.25 * max(0.0, cost[0] - best_cost[0])
+            + 0.85 * max(0.0, cost[1] - tier_min_depth)
+        )
+        w = (self.convergence_factor**visits) / denom
+        over = depth + 1 + cost[1] - self.max_depth
         if over > 0:
             w *= 0.12 ** min(over, 12)
         return max(w, 1e-12)
+
+    def _split_tiers(
+        self,
+        alts: list[Expansion],
+        finite: list[tuple[int, _CostTuple]],
+        best_cost: _CostTuple,
+        bindings: dict[str, Any] | None,
+    ) -> tuple[list[tuple[int, _CostTuple]], list[tuple[int, _CostTuple]]]:
+        base_tier: list[tuple[int, _CostTuple]] = []
+        expand_tier: list[tuple[int, _CostTuple]] = []
+        for idx, cost in finite:
+            is_min = cost == best_cost
+            is_leaf_wrap = (
+                cost[0] == best_cost[0]
+                and cost[1] <= best_cost[1] + 1.0
+                and not _exp_touches_active(alts[idx], self.active_counts, bindings)
+            )
+            if is_min or is_leaf_wrap:
+                base_tier.append((idx, cost))
+            else:
+                expand_tier.append((idx, cost))
+        return base_tier, expand_tier
+
+    def _pick_from_tier(
+        self,
+        rule_name: str,
+        tier: list[tuple[int, _CostTuple]],
+        best_cost: _CostTuple,
+        depth: int,
+    ) -> int:
+        tier_min_depth = min(c[1] for _, c in tier)
+        weights = [
+            self._alt_weight(rule_name, idx, (c, best_cost), (depth, tier_min_depth))
+            for idx, c in tier
+        ]
+        return self.rng.choices([idx for idx, _ in tier], weights=weights, k=1)[0]
 
     def _candidate_pool(
         self,
@@ -532,17 +756,36 @@ class _SentenceSampler:
             return -1
         if len(pool) == 1:
             return pool[0]
+        finite = [(pool[k], c) for k, c in enumerate(costs) if math.isfinite(c[0])]
+        base_tier, expand_tier = self._split_tiers(alts, finite, best_cost, bindings)
         in_cycle = self.active_counts.get(rule_name, 0)
         if self._should_terminate(depth, in_cycle):
-            return self.rng.choice(
-                [pool[k] for k, c in enumerate(costs) if c == best_cost]
-            )
-        finite = [(pool[k], c) for k, c in enumerate(costs) if math.isfinite(c[0])]
-        weights = [
-            self._alt_weight(rule_name, idx, (c, best_cost), (depth, in_cycle))
-            for idx, c in finite
-        ]
-        return self.rng.choices([idx for idx, _ in finite], weights=weights, k=1)[0]
+            return self._pick_from_tier(rule_name, base_tier, best_cost, depth)
+        chosen_tier = base_tier
+        if base_tier and expand_tier:
+            budget_ratio = min(1.0, self.emitted_tokens / max(1, self.max_tokens))
+            base_prob = 0.55 if depth <= 2 else 0.18
+            p_expand = base_prob * (1.0 - 0.65 * budget_ratio)
+            if in_cycle > 0:
+                p_expand *= self.convergence_factor ** (in_cycle * 3)
+            if self.rng.random() < p_expand:
+                chosen_tier = expand_tier
+        elif not base_tier:
+            chosen_tier = expand_tier
+        return self._pick_from_tier(rule_name, chosen_tier, best_cost, depth)
+
+    def _sample_repeat_count(self, lo: int, hi: int, depth: int) -> int:
+        if lo >= hi or self._is_fast_closing(depth):
+            return lo
+        count = lo
+        if count == 0:
+            p_active = 0.40 if depth <= 2 else 0.22
+            if self.rng.random() >= p_active:
+                return 0
+            count = 1
+        while count < hi and self.rng.random() < 0.25:
+            count += 1
+        return count
 
     def _sample_expansion(
         self,
@@ -551,12 +794,11 @@ class _SentenceSampler:
         bindings: dict[str, Any] | None,
     ) -> list[str]:
         tokens: list[str] = []
-        fast = self._is_fast_closing(depth)
         for expr in exp.expressions:
             if not isinstance(expr, Expr):
                 continue
             lo, hi = _parse_repeat_bounds(expr.operators, self.max_repeat)
-            count = lo if fast else self.rng.randint(lo, hi)
+            count = self._sample_repeat_count(lo, hi, depth)
             for _ in range(count):
                 tokens.extend(self._sample_atom(expr.atom, depth, bindings))
         return tokens
@@ -569,7 +811,8 @@ class _SentenceSampler:
     ) -> list[str]:
         fast = self._is_fast_closing(depth)
         if isinstance(atom, Maybe):
-            if fast or self.rng.random() < 0.5:
+            p_active = 0.40 if depth <= 2 else 0.22
+            if fast or self.rng.random() >= p_active:
                 return []
             return self._sample_expansion(
                 self.rng.choice(atom.expansions), depth + 1, bindings
@@ -689,6 +932,59 @@ def _clamp_params(
     )
 
 
+_NO_SPACE_BEFORE = {",", ";", ")", "]", "}", "."}
+_NO_SPACE_AFTER = {"(", "[", "{", ".", "$"}
+
+
+def _is_lower_ident_token(tok: str) -> bool:
+    return not tok.isupper() and (tok[-1:].isalnum() or tok.endswith("`"))
+
+
+def _needs_space_between(prev: str, curr: str) -> bool:
+    if curr in _NO_SPACE_BEFORE or prev in _NO_SPACE_AFTER:
+        return False
+    if curr == ":" and prev[:1] in {'"', "'"}:
+        return False
+    if not _is_lower_ident_token(prev):
+        return True
+    if curr in {"(", "["}:
+        return False
+    is_dot_index = curr.startswith(".") and curr[1:].isdigit()
+    return not (is_dot_index and not prev.isdigit())
+
+
+def _smart_join_tokens(tokens: list[str]) -> str:
+    if not tokens:
+        return ""
+    parts = [tokens[0]]
+    for tok in tokens[1:]:
+        if _needs_space_between(parts[-1], tok):
+            parts.append(" ")
+        parts.append(tok)
+    return "".join(parts)
+
+
+def _join_and_verify(
+    non_empty: list[str],
+    opts: dict[str, Any],
+    verifier: Lark | None,
+) -> tuple[str, bool, str | None]:
+    separator = str(opts["separator"])
+    eff_start = str(opts["start"])
+    verify_parse = bool(opts["verify_parse"])
+    raw_text = separator.join(non_empty)
+    use_smart = bool(opts.get("use_smart_join", False))
+    text = _smart_join_tokens(non_empty) if use_smart else raw_text
+    if not verify_parse:
+        return text, True, None
+    valid, err = _verify_text(verifier, text, eff_start)
+    if not valid and use_smart and text != raw_text:
+        raw_valid, raw_err = _verify_text(verifier, raw_text, eff_start)
+        if raw_valid:
+            return raw_text, raw_valid, raw_err
+    return text, valid, err
+
+
 def _collect_sentences(
     model: _GrammarModel,
     min_cost: dict[str, _CostTuple],
@@ -697,11 +993,11 @@ def _collect_sentences(
 ) -> tuple[list[dict[str, Any]], set[str]]:
     eff_count = int(opts["count"])
     eff_start = str(opts["start"])
-    separator = str(opts["separator"])
     verify_parse = bool(opts["verify_parse"])
     include_invalid = bool(opts["include_invalid"])
     has_declared = bool(opts["has_declared"])
     seen: set[str] = set()
+    shared_visits: dict[tuple[str, int], float] = {}
     sentences: list[dict[str, Any]] = []
     unproductive: set[str] = set()
     max_attempts = eff_count * 2 if has_declared else eff_count * 8
@@ -709,17 +1005,17 @@ def _collect_sentences(
         if len(sentences) >= eff_count:
             break
         sampler = _SentenceSampler(model, min_cost, opts)
+        sampler.visits = dict(shared_visits)
         tokens = sampler.sample_rule(eff_start, 0)
         unproductive.update(sampler.hit_unproductive)
-        text = separator.join(t for t in tokens if t != "")
+        non_empty = [t for t in tokens if t != ""]
+        text, valid, err = _join_and_verify(non_empty, opts, verifier)
         if text in seen:
             continue
-        seen.add(text)
-        valid, err = (
-            _verify_text(verifier, text, eff_start) if verify_parse else (True, None)
-        )
         if verify_parse and not valid and not include_invalid and not has_declared:
             continue
+        seen.add(text)
+        shared_visits = sampler.visits
         sentences.append(
             {
                 "text": text,
@@ -836,7 +1132,13 @@ def _run_sentence_generation(
         if opts["verify_parse"]
         else None
     )
-    run_opts = {**opts, "start": eff_start, "separator": sep, "has_declared": has_decl}
+    run_opts = {
+        **opts,
+        "start": eff_start,
+        "separator": sep,
+        "has_declared": has_decl,
+        "use_smart_join": opts["join_with"] is None and model.ignores_whitespace,
+    }
     min_cost = _compute_min_costs(model, int(opts["repeat"]))
     try:
         sentences, unproductive = _collect_sentences(
