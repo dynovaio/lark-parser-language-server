@@ -226,6 +226,15 @@
   * Semantic analysis
   * Formatting
 
+## v0.9.1 (2026-12-30)
+
+### Bug Fixes
+
+- **docs**: fall back to nodeenv when npm is unavailable
+- **sentences**: lower cyclomatic complexity and split generation helpers
+- **deps**: bump lark-parser-formatter minimum to 0.4.1
+- **sentences**: prevent recursion overflow and align start rules
+
 ## v0.9.0 (2026-12-27)
 
 ### Code Refactoring
