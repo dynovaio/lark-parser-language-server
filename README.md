@@ -61,9 +61,10 @@ The language server provides the following LSP features:
   reporting emitted `Tree`/alias APIs, exact conditional inlining semantics,
   and real emitted arities across `%import`, `%override`, and `%extend`
 * **Code Generation**: Custom JSON-RPC requests `lark/generatePythonStubs`
-  (typed `Transformer`, `@v_args(inline=True)`, and `ast_utils.Ast` + `Visitor`
-  stubs) and `lark/generateStandalone` (standalone Python parser or pure-JSON
-  LALR(1) table export)
+  (typed `transformer`, `v_args_inline`, `visitor`, `interpreter`, and `ast` /
+  `ast_utils` stubs with optional `withMeta` support) and
+  `lark/generateStandalone` (standalone Python parser or pure-JSON LALR(1)
+  table export)
 * **Sample Sentence Generator**: Custom JSON-RPC request
   `lark/generateSentences` synthesizing valid deterministic test inputs with
   convergence-weighted EBNF expansion and `interegular` FSM sampling
