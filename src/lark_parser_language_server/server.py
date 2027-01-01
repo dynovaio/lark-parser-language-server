@@ -940,7 +940,8 @@ class LarkLanguageServer(LanguageServer):
         def _generate_python_stubs(params: Any) -> dict[str, Any]:
             """Generate typed Python stubs for ``lark/generatePythonStubs``."""
             plain_params, doc = self._require_open_document(params)
-            style = _extract_param(plain_params, "style", "style", "transformer")
+            raw_style = _extract_param(plain_params, "style", "style", None)
+            style = "transformer" if raw_style is None else str(raw_style)
             class_name = _extract_param(plain_params, "className", "class_name", None)
             include_imported = bool(
                 _extract_param(
@@ -955,10 +956,13 @@ class LarkLanguageServer(LanguageServer):
                     plain_params, "includeDocstrings", "include_docstrings", True
                 )
             )
+            with_meta = bool(
+                _extract_param(plain_params, "withMeta", "with_meta", False)
+            )
             return generate_python_stubs(
                 self.workspace_index,
                 doc,
-                style=str(style) if isinstance(style, str) else "transformer",
+                style=style,
                 class_name=(
                     str(class_name)
                     if isinstance(class_name, str) and class_name
@@ -967,6 +971,7 @@ class LarkLanguageServer(LanguageServer):
                 include_imported=include_imported,
                 keep_all_tokens=keep_all_tokens,
                 include_docstrings=include_docstrings,
+                with_meta=with_meta,
             )
 
         return _generate_python_stubs
