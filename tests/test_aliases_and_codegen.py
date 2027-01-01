@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -13,6 +14,39 @@ from lark_parser_language_server.analysis.aliases import compute_document_aliase
 from lark_parser_language_server.codegen.transformer_gen import generate_python_stubs
 from lark_parser_language_server.server import LarkLanguageServer
 from lark_parser_language_server.workspace import WorkspaceIndex
+
+ALL_STYLES = (
+    "transformer",
+    "v_args_inline",
+    "visitor",
+    "interpreter",
+    "ast",
+    "ast_utils",
+)
+AST_STYLES = {"ast", "ast_utils"}
+WALK_STYLES = {"visitor", "interpreter"}
+
+
+def _load_generated_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, code: str
+) -> ModuleType:
+    mod_path = tmp_path / f"{name}.py"
+    mod_path.write_text(code, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(name, mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _run_stub_on_tree(mod: ModuleType, style: str, class_name: str, tree):
+    if style in AST_STYLES:
+        return mod.build_transformer().transform(tree)
+    instance = getattr(mod, class_name)()
+    if style in WALK_STYLES:
+        return instance.visit(tree)
+    return instance.transform(tree)
 
 
 def _open(tmp_path: Path, source: str, name: str = "calc.lark"):
@@ -93,7 +127,7 @@ start: item
     assert "ext_item" in nodes
 
 
-@pytest.mark.parametrize("style", ["transformer", "v_args_inline", "ast_utils"])
+@pytest.mark.parametrize("style", ALL_STYLES)
 def test_generate_python_stubs_valid_and_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
 ) -> None:
@@ -101,6 +135,7 @@ def test_generate_python_stubs_valid_and_executable(
 start: expr
 ?expr: expr "+" term -> add
      | term
+?opt_tail: term term?
 _hidden: term
 term: NUMBER
 def: "def"
@@ -119,21 +154,28 @@ def: "def"
     assert "def _hidden" not in code
     assert "class Hidden" not in code
     assert "Always-inlined rules (omitted):" in code
-    assert "def_" in code
 
-    mod = ModuleType(f"generated_{style}")
-    monkeypatch.setitem(sys.modules, mod.__name__, mod)
-    exec(compile(code, f"<{style}>", "exec"), mod.__dict__)  # noqa: S102
-    parser = Lark(grammar, parser="lalr", start="start")
-    tree = parser.parse("1 + 2")
+    mod = _load_generated_module(tmp_path, monkeypatch, f"generated_{style}", code)
+    tree = Lark(grammar, parser="lalr", start="start").parse("1 + 2")
+    result = _run_stub_on_tree(mod, style, res["className"], tree)
 
-    if style in {"transformer", "v_args_inline"}:
-        cls = getattr(mod, res["className"])
-        transformer = cls()
-        transformer.transform(tree)
+    if style in AST_STYLES:
+        assert "Visitor" not in code
+        assert "class Def(ast_utils.Ast):" in code
+        assert res["className"] == "MyCalcAstTransformer"
+        assert isinstance(result, mod.Start)
+        assert isinstance(result.expr, mod.Add)
+    elif style == "visitor":
+        assert "class MyCalcVisitor(Visitor[Token]):" in code
+        assert "Visitor[Tree[Token]]" not in code
+        assert "def def_(self, tree: Tree[Token]) -> None:" in code
+        getattr(mod, res["className"])().visit_topdown(tree)
+    elif style == "interpreter":
+        assert "from lark.visitors import Interpreter" in code
+        assert "class MyCalcInterpreter(Interpreter[Token, Any]):" in code
+        assert "return self.visit_children(tree)" in code
     else:
-        transformer = mod.build_transformer()
-        transformer.transform(tree)
+        assert "def def_(" in code
 
 
 def test_server_aliases_and_stubs_deserialize_object(tmp_path: Path) -> None:
@@ -192,7 +234,7 @@ pair: ESCAPED_STRING ":" value
     assert nodes["list"]["arity"]["isVariadic"] is True
     assert nodes["pair"]["arity"] == {"min": 2, "max": 2, "isVariadic": False}
 
-    for style in ("transformer", "v_args_inline", "ast_utils"):
+    for style in ALL_STYLES:
         stub = generate_python_stubs(ws, doc, style=style, include_docstrings=False)
         assert stub["ok"] is True
         ast.parse(stub["code"])
@@ -221,7 +263,7 @@ empty_rule:
     # Test empty-emitted grammar stub & keyword-only/numeric class sanitization
     inlined_only = "_a: NUMBER\n%import common.NUMBER\n"
     ws2, doc2 = _open(tmp_path, inlined_only, name="123-bad.lark")
-    for style in ("transformer", "v_args_inline", "ast_utils"):
+    for style in ALL_STYLES:
         stub = generate_python_stubs(
             ws2, doc2, style=style, class_name="class", include_docstrings=True
         )
@@ -229,12 +271,17 @@ empty_rule:
         assert stub["className"] == "class_"
         ast.parse(stub["code"])
 
-    # Duplicate PascalCase class names in ast_utils (foo_bar vs fooBar)
-    dup_src = 'start: foo_bar | foo_bar_2\nfoo_bar: "a" -> dup_node\nfoo_bar_2: "b" -> dup__node\n'
+    # Duplicate PascalCase class names in ast/ast_utils (dup_node vs dup__node)
+    dup_src = (
+        "start: foo_bar | foo_bar_2\n"
+        'foo_bar: "a" -> dup_node\n'
+        'foo_bar_2: "b" -> dup__node\n'
+    )
     ws3, doc3 = _open(tmp_path, dup_src, name="dup.lark")
     dup_stub = generate_python_stubs(ws3, doc3, style="ast_utils")
     assert dup_stub["ok"] is True
     assert "dup_node" in dup_stub["code"]
+    assert "dup__node" in dup_stub["code"]
     ast.parse(dup_stub["code"])
 
 
@@ -252,7 +299,7 @@ term: NUMBER
 
     def _work(idx: int) -> bool:
         aliases = compute_document_aliases(ws, doc)
-        style = ("transformer", "v_args_inline", "ast_utils")[idx % 3]
+        style = ALL_STYLES[idx % len(ALL_STYLES)]
         stub = generate_python_stubs(ws, doc, style=style)
         return len(aliases["nodes"]) > 0 and stub["ok"] is True
 
@@ -261,7 +308,7 @@ term: NUMBER
     assert all(results)
 
 
-@pytest.mark.parametrize("style", ["transformer", "v_args_inline", "ast_utils"])
+@pytest.mark.parametrize("style", ALL_STYLES)
 def test_generate_python_stubs_optional_before_required_executes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
 ) -> None:
@@ -282,16 +329,98 @@ TYPE: "int" | "str"
 
     if style == "v_args_inline":
         assert "def decl(self, *items: Any)" in code
-    elif style == "ast_utils":
+    elif style in AST_STYLES:
         assert "class Decl(ast_utils.Ast, ast_utils.AsList):" in code
 
-    mod = ModuleType(f"generated_decl_{style}")
-    monkeypatch.setitem(sys.modules, mod.__name__, mod)
-    exec(compile(code, f"<decl_{style}>", "exec"), mod.__dict__)  # noqa: S102
+    mod = _load_generated_module(tmp_path, monkeypatch, f"generated_decl_{style}", code)
     parser = Lark(grammar, parser="lalr", start="start")
     for sample in ("pub x int", "y str"):
         tree = parser.parse(sample)
-        if style == "ast_utils":
-            mod.build_transformer().transform(tree)
-        else:
-            getattr(mod, res["className"])().transform(tree)
+        _run_stub_on_tree(mod, style, res["className"], tree)
+
+
+def test_generate_python_stubs_rejects_invalid_style(tmp_path: Path) -> None:
+    ws, doc = _open(tmp_path, 'start: "a"\n', name="invalid_style.lark")
+    for bad_style in ("unknown", ""):
+        res = generate_python_stubs(ws, doc, style=bad_style)
+        assert res["ok"] is False
+        assert res["code"] is None
+        assert res["nodeCount"] == 0
+        assert res["style"] == bad_style
+        assert "Unsupported stub style" in res["error"]
+
+    server = LarkLanguageServer()
+    srv_path = tmp_path / "srv_style.lark"
+    srv_path.write_text('start: "a"\n', encoding="utf-8")
+    server.workspace_index.open_document(srv_path.as_uri(), 'start: "a"\n')
+
+    default_params = json.loads(
+        json.dumps({"textDocument": {"uri": srv_path.as_uri()}}),
+        object_hook=server.lsp._deserialize_message,
+    )
+    default_res = server.generate_python_stubs_handler()(default_params)
+    assert default_res["ok"] is True
+    assert default_res["style"] == "transformer"
+
+    bogus_params = json.loads(
+        json.dumps({"textDocument": {"uri": srv_path.as_uri()}, "style": "bogus"}),
+        object_hook=server.lsp._deserialize_message,
+    )
+    bogus_res = server.generate_python_stubs_handler()(bogus_params)
+    assert bogus_res["ok"] is False
+    assert bogus_res["code"] is None
+    assert "Unsupported stub style" in bogus_res["error"]
+
+
+def test_generate_python_stubs_with_meta_and_collision_bindings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grammar = """
+start: a | b | c
+a: "a" -> dup_node
+b: "b" -> dup__node
+c: "c" NUMBER+ -> multi_num
+%import common.NUMBER
+%ignore " "
+"""
+    ws, doc = _open(tmp_path, grammar, name="dup_meta.lark")
+    parser = Lark(grammar, parser="lalr", start="start", propagate_positions=True)
+
+    for style in ("ast", "transformer", "v_args_inline"):
+        res = generate_python_stubs(
+            ws, doc, style=style, with_meta=True, class_name="DupNode"
+        )
+        assert res["ok"] is True
+        mod = _load_generated_module(
+            tmp_path, monkeypatch, f"meta_{style}", res["code"]
+        )
+        result = _run_stub_on_tree(mod, style, res["className"], parser.parse("b"))
+        if style == "ast":
+            assert "ast_utils.WithMeta" in res["code"]
+            assert result.meta.line == 1
+            assert isinstance(result.a, mod.DupNode2)
+            res_a = _run_stub_on_tree(mod, style, res["className"], parser.parse("a"))
+            assert isinstance(res_a.a, mod.DupNode3)
+            multi = _run_stub_on_tree(
+                mod, style, res["className"], parser.parse("c 1 2")
+            )
+            assert multi.meta.line == 1
+            assert isinstance(multi.a, mod.MultiNum)
+
+    server = LarkLanguageServer()
+    srv_path = tmp_path / "meta_srv.lark"
+    srv_path.write_text(grammar, encoding="utf-8")
+    server.workspace_index.open_document(srv_path.as_uri(), grammar)
+    meta_params = json.loads(
+        json.dumps(
+            {
+                "textDocument": {"uri": srv_path.as_uri()},
+                "style": "ast",
+                "withMeta": True,
+            }
+        ),
+        object_hook=server.lsp._deserialize_message,
+    )
+    meta_res = server.generate_python_stubs_handler()(meta_params)
+    assert meta_res["ok"] is True
+    assert "from lark.tree import Meta" in meta_res["code"]

@@ -135,10 +135,14 @@ navigation backed by open in-memory buffers.
   `inlining` (`"never"`, `"conditional"`, `"always"`), emitted flag
   (`isEmitted`), and arity computed over the real emitted child-count image.
 * **Typed Python Stub Generator** (`lark/generatePythonStubs`): emits
-  `ast.parse`-validated Python 3.11+ code in three styles: `transformer`,
-  `v_args_inline` (`@v_args(inline=True)`), and `ast_utils` (`@dataclass`
-  `Ast` nodes + `Visitor` + `build_transformer()`), sanitizing Python keyword
-  collisions and omitting always-inlined rules.
+  `ast.parse`-validated Python 3.11+ code across five styles: `transformer`
+  (`Transformer[Token, Any]`), `v_args_inline` (`@v_args(inline=True)`),
+  `visitor` (`Visitor[Token]`), `interpreter`
+  (`lark.visitors.Interpreter[Token, Any]`), and `ast` (with backward-compatible
+  alias `ast_utils`: `@dataclass` `ast_utils.Ast` nodes, optional `WithMeta`
+  via `withMeta`, companion `Transformer`, and `build_transformer()`). Rejects
+  unknown `style` values explicitly, sanitizes Python keyword collisions, and
+  omits always-inlined rules.
 * **Standalone Parser & JSON Table Export** (`lark/generateStandalone`):
   compiles LALR(1) grammars in memory to generate either a dependency-free
   standalone Python parser via `lark.tools.standalone.gen_standalone`
