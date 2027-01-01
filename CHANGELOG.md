@@ -226,6 +226,13 @@
   * Semantic analysis
   * Formatting
 
+## v0.10.0 (2027-01-01)
+
+### Features
+
+- **codegen**: merge full Python stub generation support
+- **codegen**: add visitor, interpreter, ast, and with_meta stub generation
+
 ## v0.9.2 (2026-12-30)
 
 ### Bug Fixes
